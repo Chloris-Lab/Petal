@@ -12,13 +12,6 @@ MODELS_DIR = ROOT / "models"
 LINEAGE_DIRS = {"": "{vocab//1024}k", "digit32k": "digit32k"}
 
 
-def lineage_dir(lineage):
-    key = lineage or ""
-    if key not in LINEAGE_DIRS:
-        return None
-    return LINEAGE_DIRS[key]
-
-
 def tokenizer_dir(vocab, lineage=""):
     spec = LINEAGE_DIRS[lineage or ""]
     return MODELS_DIR / spec.replace("{vocab//1024}", str(vocab // 1024))

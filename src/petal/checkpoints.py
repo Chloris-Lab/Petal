@@ -1,4 +1,3 @@
-import hashlib
 import pickle
 import re
 import sys
@@ -9,19 +8,12 @@ import torch
 from tokenizers import Tokenizer
 
 from petal.config import MODELS_DIR, Cfg, assistant_pattern, base_pattern
+from petal.hashing import sha256_file
 from petal.model import LLM
 
 STEPS_RE = re.compile(r"-(\d+)steps")
 RELEASE_RE = re.compile(r"^petal-\d+(?:\.\d+)*-\d+M\.pt$")
 MILESTONE_RE = re.compile(r"\.at\d+\.pt$")
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def rank(path):

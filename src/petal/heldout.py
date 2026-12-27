@@ -63,6 +63,8 @@ def shape_ok(expected, out):
 
 
 def math_report(model, tok, eos, dev, cfg, system, count, seed):
+    if count <= 0:
+        raise ValueError("count must be positive")
     pairs = math_data.synthetic_pairs(count, seed=seed)
     hits, totals, misses = {}, {}, []
     for question, answer in pairs:
@@ -85,6 +87,8 @@ def math_report(model, tok, eos, dev, cfg, system, count, seed):
 
 
 def story_report(model, tok, eos, dev, cfg, system, count, seed):
+    if count <= 0:
+        raise ValueError("count must be positive")
     pairs = math_data.story_pairs(count, seed=seed)
     hits, misses = 0, []
     for question, answer in pairs:
@@ -102,6 +106,8 @@ def story_report(model, tok, eos, dev, cfg, system, count, seed):
 
 
 def format_report(model, tok, eos, dev, cfg, system, repeat=1):
+    if repeat <= 0:
+        raise ValueError("repeat must be positive")
     style = VARIATIONS * repeat
     misses = []
     for sys_prompt, question, reference in style:
@@ -126,6 +132,8 @@ def format_report(model, tok, eos, dev, cfg, system, repeat=1):
 
 
 def date_report(model, tok, eos, dev, cfg, count, seed):
+    if count <= 0:
+        raise ValueError("count must be positive")
     rows = date_pairs(count, seed=seed)
     exact, misses = 0, []
     for system, question, answer in rows:
@@ -148,7 +156,11 @@ def main():
     ap.add_argument("--stories", type=int, default=50, help="number of held-out word problems")
     ap.add_argument("--dates", type=int, default=50, help="number of dated system prompts to answer")
     ap.add_argument("--format", type=int, default=1, help="repetitions of the format bench (0 disables)")
-    ap.add_argument("--base", action="store_true", help="bench a base or mid-trained checkpoint instead of an assistant")
+    ap.add_argument(
+        "--base",
+        action="store_true",
+        help="bench a base or mid-trained checkpoint instead of an assistant",
+    )
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()

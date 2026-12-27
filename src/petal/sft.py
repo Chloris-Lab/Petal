@@ -1,7 +1,5 @@
 import argparse
 import math
-import random
-import re
 import sys
 import time
 from contextlib import nullcontext
@@ -10,6 +8,7 @@ import numpy as np
 import torch
 from datasets import load_dataset
 
+from petal import math_data
 from petal.checkpoints import (
     load_model,
     load_tokenizer,
@@ -18,390 +17,70 @@ from petal.checkpoints import (
     save_checkpoint,
 )
 from petal.config import DATA_DIR, model_stem, resolve_device, size_millions
-from petal.pretrain import check_data_matches
-from petal import math_data
-from petal.identity import arithmetic_pairs, identity_pairs
-from petal.prompt import DEFAULT_SYSTEM_PROMPT, build_system_prompt, format_prompt
-from petal.decontam import contamination_set, contaminated
 from petal.seeding import DEFAULT_SEED, seed_all
-from petal.system_prompts import (
-    MATH_SYSTEM_PROMPT,
-    SYSTEM_PARAPHRASES,
-    date_pairs,
-    sample_date,
-    variation_pairs,
+from petal.sft_data import (
+    GSM8K_MAX,
+    MAX_TURNS,
+    alpaca_pairs as _alpaca_pairs,
+    dolly_pairs as _dolly_pairs,
+    gsm8k_pairs as _gsm8k_pairs,
+    no_robots_pairs as _no_robots_pairs,
+    oasst_pairs as _oasst_pairs,
 )
+from petal.sft_mix import (
+    AI_MAX_SHARE,
+    DATE_COUNT,
+    IDENTITY_REPEAT,
+    VARIATION_REPEAT,
+    format_example_groups,
+    load_example_groups,
+)
+from petal.sft_utils import (
+    DATE_SHARE,
+    IDENTITY_LEAK,
+    PARAPHRASE_SHARE,
+    batch_tensors,
+    cap_share,
+    cap_share_tagged,
+    conversation_segments,
+    encode,
+    encode_segments,
+    evaluate_items,
+    flatten_groups,
+    pair_segments,
+    print_mix,
+    prompt_builder,
+    supervised_tokens,
+    validate_share,
+)
+from petal.training import adamw_param_groups, check_data_matches, check_ids_fit
 
 VAL_SIZE = 500
-MAX_TURNS = 4
-AI_MAX_SHARE = 0.15
 MATH_MAX_SHARE = 0.3
 SFT_REPLAY = 0.15
-IDENTITY_REPEAT = 15
-VARIATION_REPEAT = 5
 MATH_COUNT = 75_000
 STORY_COUNT = 20_000
 SKILL_COUNT = 10_000
-DATE_COUNT = 400
-DATE_SHARE = 0.9
-PARAPHRASE_SHARE = 0.15
-GSM8K_MAX = 4000
-IDENTITY_LEAK = re.compile(
-    r"open ?assistant|open-assistant|open_assistant|oasst|\blaion\b|chat ?gpt"
-    r"|openai|chatgpt"
-    r"|as an ai( language)? model"
-    r"|i('m| am) (an? )?(ai|artificial intelligence|language model|large language model|virtual assistant)",
-    re.IGNORECASE,
-)
-
-
-def validate_share(name, value):
-    if not 0.0 <= value < 1.0:
-        sys.exit(f"{name} must be in [0, 1)")
-
-
-def adamw_param_groups(model, weight_decay):
-    decay, nodecay = [], []
-    for p in model.parameters():
-        (decay if p.dim() >= 2 else nodecay).append(p)
-    return [
-        {"params": decay, "weight_decay": weight_decay},
-        {"params": nodecay, "weight_decay": 0.0},
-    ]
-
-
-def print_mix(title, groups):
-    total = sum(tokens for _, tokens in groups)
-    print(f"{title}: {total / 1e6:.2f}M supervised tokens")
-    for name, tokens in groups:
-        share = tokens / total if total else 0.0
-        print(f"  {name}: {tokens / 1e6:.2f}M | {share:.1%}")
-
-
-def prompt_builder(with_system, seed):
-    rng = random.Random(seed)
-
-    def build(base=DEFAULT_SYSTEM_PROMPT):
-        if not with_system:
-            return None
-        if base is DEFAULT_SYSTEM_PROMPT and rng.random() < PARAPHRASE_SHARE:
-            base = rng.choice(SYSTEM_PARAPHRASES)
-        if rng.random() >= DATE_SHARE:
-            return base
-        return build_system_prompt(base, date=sample_date(rng))
-
-    return build
 
 
 def dolly_pairs():
-    ds = load_dataset("databricks/databricks-dolly-15k", split="train")
-    plain, with_context = [], []
-    for d in ds:
-        if d["context"].strip():
-            with_context.append((f"{d['context'].strip()}\n\n{d['instruction']}", d["response"]))
-        else:
-            plain.append((d["instruction"], d["response"]))
-    return plain, with_context
+    return _dolly_pairs(load_dataset)
 
 
 def no_robots_pairs():
-    ds = load_dataset("HuggingFaceH4/no_robots")
-    split = "train_sft" if "train_sft" in ds else "train"
-    pairs, conversations = [], []
-    for d in ds[split]:
-        msgs = [m for m in d["messages"] if m["role"] != "system"]
-        turns = []
-        for i in range(0, len(msgs) - 1, 2):
-            question, answer = msgs[i], msgs[i + 1]
-            if question["role"] != "user" or answer["role"] != "assistant" or not answer["content"].strip():
-                break
-            turns.append([question["content"], answer["content"]])
-        if not turns:
-            continue
-        pairs.append(turns[0])
-        if len(turns) >= 2:
-            conversations.append(turns[:MAX_TURNS])
-    return pairs, conversations
+    return _no_robots_pairs(load_dataset)
 
 
 def oasst_pairs():
-    ds = load_dataset("OpenAssistant/oasst2", split="train")
-    ds = [d for d in ds if d["lang"] == "en" and not d["deleted"] and d["review_result"]]
-    by_parent = {}
-    for d in ds:
-        by_parent.setdefault(d["parent_id"], []).append(d)
-
-    def top_reply(parent_id):
-        replies = [c for c in by_parent.get(parent_id, []) if c["role"] == "assistant"]
-        return min(replies, key=lambda r: r["rank"] if r["rank"] is not None else 999) if replies else None
-
-    def chain(start):
-        turns, node = [], start
-        while node is not None and len(turns) < MAX_TURNS:
-            reply = top_reply(node["message_id"])
-            if reply is None or reply["rank"] != 0 or not reply["text"].strip() or not node["text"].strip():
-                break
-            turns.append([node["text"], reply["text"]])
-            followups = [
-                c for c in by_parent.get(reply["message_id"], [])
-                if c["role"] == "prompter" and c["text"].strip()
-            ]
-            node = min(followups, key=lambda c: (len(c["text"]), c["message_id"])) if followups else None
-        return turns
-
-    pairs, conversations = [], []
-    for prompter in [d for d in ds if d["role"] == "prompter" and d["parent_id"] is None]:
-        turns = chain(prompter)
-        if not turns:
-            continue
-        pairs.append(turns[0])
-        if len(turns) >= 2:
-            conversations.append(turns)
-    return pairs, conversations
+    return _oasst_pairs(load_dataset)
 
 
 def alpaca_pairs():
-    ds = load_dataset("yahma/alpaca-cleaned", split="train")
-    return [(d["instruction"], d["output"]) for d in ds if not d["input"].strip()]
+    return _alpaca_pairs(load_dataset)
 
 
 def gsm8k_pairs():
-    try:
-        ds = load_dataset("openai/gsm8k", "main", split="train")
-    except Exception:
-        ds = load_dataset("gsm8k", "main", split="train")
-    out = []
-    for d in ds:
-        raw = d["answer"]
-        if "####" not in raw:
-            continue
-        steps, final = raw.rsplit("####", 1)
-        steps = re.sub(r"<<[^>]*>>", "", steps).strip()
-        final = final.strip().replace(",", "")
-        if not steps or not final or final.count("-") > 0:
-            continue
-        if steps.count("\n") > 2 or len(d["question"].split()) > 80:
-            continue
-        out.append((d["question"].strip(), f"{steps} The answer is {final}."))
-    random.Random(0).shuffle(out)
-    return out[:GSM8K_MAX]
-
-
-def conversation_segments(system, turns):
-    segments = []
-    if system:
-        segments.append(("System: " + system.strip() + "\n", False))
-    for index, (question, answer) in enumerate(turns):
-        lead = "\n" if index else ""
-        segments.append((f"{lead}User: {question.strip()}\nAssistant:", False))
-        segments.append((" " + answer.strip(), True))
-    return segments
-
-
-def pair_segments(system, question, answer):
-    return [(format_prompt(question, system), False), (" " + answer.strip(), True)]
-
-
-def encode_segments(tok, segments, eos, ctx):
-    ids, mask = [], []
-    for text, supervised in segments:
-        enc = tok.encode(text)
-        ids.extend(enc.ids)
-        mask.extend([supervised] * len(enc.ids))
-        if supervised:
-            ids.append(eos)
-            mask.append(True)
-    if not ids or len(ids) > ctx:
-        return None
-    return ids, mask
-
-
-def encode(name, items, tok, eos, ctx, clean=True):
-    kept = []
-    for segments in items:
-        if clean:
-            has_leak = any(
-                IDENTITY_LEAK.search(text) for text, supervised in segments if supervised
-            )
-            if has_leak:
-                continue
-        enc = encode_segments(tok, segments, eos, ctx)
-        if enc:
-            kept.append(enc)
-    print(f"{name}: {len(kept)}/{len(items)} kept | {supervised_tokens(kept) / 1e6:.2f}M supervised tokens")
-    return kept
-
-
-def flatten_groups(groups):
-    return [example for _, items in groups for example in items]
-
-
-def load_example_groups(tok, eos, ctx, with_system, chat_only=False, decontam=True,
-                        ai_share=AI_MAX_SHARE):
-    validate_share("--ai-share", ai_share)
-    bad = contamination_set() if decontam else None
-    if bad is not None:
-        print(f"decontamination index: {len(bad)} n-grams (SFT)")
-    build = prompt_builder(with_system, 7)
-    dolly_plain, dolly_context = dolly_pairs()
-    no_robots, no_robots_multi = no_robots_pairs()
-    oasst, oasst_multi = oasst_pairs()
-
-    def clean(pairs):
-        if bad is None:
-            return pairs
-        return [(q, a) for q, a in pairs if not contaminated(q, bad)]
-
-    def clean_conversations(conversations):
-        if bad is None:
-            return conversations
-        return [c for c in conversations if all(not contaminated(q, bad) for q, a in c)]
-
-    sources = {"dolly": clean(dolly_plain), "no_robots": clean(no_robots), "oasst2": clean(oasst)}
-    if with_system:
-        sources["dolly with context"] = clean(dolly_context)
-    groups = []
-    for name, fn in sources.items():
-        groups.append((name, encode(name, [pair_segments(build(), q, a) for q, a in fn], tok, eos, ctx)))
-    if with_system and not chat_only:
-        groups.append((
-            "gsm8k",
-            encode(
-                "gsm8k",
-                [pair_segments(build(MATH_SYSTEM_PROMPT), q, a) for q, a in clean(gsm8k_pairs())],
-                tok, eos, ctx,
-            ),
-        ))
-    for name, conversations in (("no_robots multi-turn", no_robots_multi), ("oasst2 multi-turn", oasst_multi)):
-        if not with_system:
-            continue
-        groups.append((
-            name,
-            encode(
-                name,
-                [conversation_segments(build(), [tuple(t) for t in c]) for c in clean_conversations(conversations)],
-                tok, eos, ctx,
-            ),
-        ))
-    human = flatten_groups(groups)
-    ai_candidates = encode(
-        "alpaca",
-        [pair_segments(build(), q, a) for q, a in clean(alpaca_pairs())],
-        tok, eos, ctx,
-    )
-    ai = cap_share(human, ai_candidates, ai_share)
-    human_tokens, ai_tokens = supervised_tokens(human), supervised_tokens(ai)
-    total_tokens = human_tokens + ai_tokens
-    ai_share_actual = ai_tokens / total_tokens if total_tokens else 0.0
-    print(
-        f"AI-written examples used: {len(ai)}/{len(ai_candidates)} "
-        f"| {ai_share_actual:.1%} of chat supervised tokens"
-    )
-    return groups + [("alpaca", ai)]
-
-
-def load_examples(tok, eos, ctx, with_system, chat_only=False, decontam=True,
-                  ai_share=AI_MAX_SHARE):
-    return flatten_groups(
-        load_example_groups(
-            tok, eos, ctx, with_system, chat_only=chat_only, decontam=decontam, ai_share=ai_share
-        )
-    )
-
-
-def format_example_groups(tok, eos, ctx, with_system, size, decontam=True,
-                          ai_share=AI_MAX_SHARE):
-    build = prompt_builder(with_system, 8)
-    chat_groups = load_example_groups(
-        tok, eos, ctx, with_system, chat_only=True, decontam=decontam, ai_share=ai_share
-    )
-    extra_groups = [(
-        "identity/arithmetic",
-        encode(
-            "identity and arithmetic",
-            [pair_segments(build(), q, a) for q, a in identity_pairs(size, repeat=IDENTITY_REPEAT) + arithmetic_pairs()],
-            tok, eos, ctx, clean=False,
-        ),
-    )]
-    if with_system:
-        extra_groups.append((
-            "variations",
-            encode(
-                "variations",
-                [pair_segments(system, q, a) for system, q, a in variation_pairs(VARIATION_REPEAT)],
-                tok, eos, ctx, clean=False,
-            ),
-        ))
-        extra_groups.append((
-            "dates",
-            encode(
-                "dates",
-                [pair_segments(system, q, a) for system, q, a in date_pairs(DATE_COUNT)],
-                tok, eos, ctx, clean=False,
-            ),
-        ))
-    return chat_groups, extra_groups
-
-
-def format_examples(tok, eos, ctx, with_system, size, decontam=True, ai_share=AI_MAX_SHARE):
-    chat_groups, extra_groups = format_example_groups(
-        tok, eos, ctx, with_system, size, decontam=decontam, ai_share=ai_share
-    )
-    return flatten_groups(chat_groups), flatten_groups(extra_groups)
-
-
-def supervised_tokens(items):
-    return sum(sum(mask) for _, mask in items)
-
-
-def cap_share_tagged(base_tokens, extras, share, seed=0):
-    validate_share("--share", share)
-    budget = int(base_tokens * share / (1 - share))
-    extras = list(extras)
-    random.Random(seed).shuffle(extras)
-    kept, used = [], 0
-    for name, ex in extras:
-        n = sum(ex[1])
-        if used + n > budget:
-            continue
-        kept.append((name, ex))
-        used += n
-    return kept
-
-
-def cap_share(base, extras, share, seed=0):
-    kept = cap_share_tagged(
-        supervised_tokens(base), [(None, ex) for ex in extras], share, seed=seed
-    )
-    return [ex for _, ex in kept]
-
-
-def batch_tensors(items, eos, dev):
-    xs, ys = [], []
-    for ids, mask in items:
-        labels = [i if m else -100 for i, m in zip(ids, mask)]
-        xs.append(ids[:-1])
-        ys.append(labels[1:])
-    n = max(len(x) for x in xs)
-    x = torch.tensor([x + [eos] * (n - len(x)) for x in xs])
-    y = torch.tensor([y + [-100] * (n - len(y)) for y in ys])
-    return x.to(dev), y.to(dev)
-
-
-@torch.no_grad()
-def evaluate_items(model, items, bs, make_batch, amp):
-    model.eval()
-    total_loss, total_tokens = 0.0, 0
-    for k in range(0, len(items), bs):
-        x, y = make_batch(items[k : k + bs])
-        with amp:
-            _, loss = model(x, y)
-        n = int((y != -100).sum().item())
-        total_loss += loss.item() * n
-        total_tokens += n
-    model.train()
-    return total_loss / max(1, total_tokens)
-
+    return _gsm8k_pairs(load_dataset)
 
 def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
         lr_max=None, lr_min=None, warmup=None, decontam=True, replay=SFT_REPLAY,
@@ -433,7 +112,12 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
         n_win = (len(replay_data) - 1) // cfg.ctx
         if n_win <= 0:
             sys.exit(f"{path} too small ({len(replay_data)} tokens) for ctx {cfg.ctx}")
-        check_data_matches(DATA_DIR / "meta.json", cfg, train_len=len(replay_data))
+        val_path = DATA_DIR / "val.bin"
+        val_len = val_path.stat().st_size // 2 if val_path.exists() else None
+        check_data_matches(
+            DATA_DIR / "meta.json", cfg, train_len=len(replay_data), val_len=val_len
+        )
+        check_ids_fit(replay_data, [], cfg)
         print(f"replay: {replay:.0%} of microbatches are raw windows from train.bin")
 
     n_params = sum(p.numel() for p in model.parameters())
@@ -628,7 +312,10 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
             opt.step()
             opt.zero_grad(set_to_none=True)
             if step % 25 == 0:
-                print(f"epoch {ep + 1}/{epochs} | step {step:4d}/{total} | loss {step_loss:.3f} | {time.time() - t0:.0f}s")
+                print(
+                    f"epoch {ep + 1}/{epochs} | step {step:4d}/{total} | "
+                    f"loss {step_loss:.3f} | {time.time() - t0:.0f}s"
+                )
             step += 1
         val_loss = evaluate()
         if not math.isfinite(val_loss):

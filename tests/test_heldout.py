@@ -1,4 +1,25 @@
-from petal.heldout import final_number, shape, shape_ok
+import pytest
+
+from petal.heldout import (
+    date_report,
+    final_number,
+    format_report,
+    math_report,
+    shape,
+    shape_ok,
+    story_report,
+)
+
+
+def test_negative_report_counts_are_rejected():
+    with pytest.raises(ValueError):
+        math_report(None, None, None, None, None, None, 0, 0)
+    with pytest.raises(ValueError):
+        story_report(None, None, None, None, None, None, 0, 0)
+    with pytest.raises(ValueError):
+        date_report(None, None, None, None, None, 0, 0)
+    with pytest.raises(ValueError):
+        format_report(None, None, None, None, None, None, 0)
 
 
 def test_shape_reads_lists_and_prose():

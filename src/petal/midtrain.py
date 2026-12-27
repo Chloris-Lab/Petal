@@ -27,6 +27,7 @@ from petal.sft import (
     supervised_tokens,
     validate_share,
 )
+from petal.training import adamw_param_groups, check_ids_fit
 
 REPLAY_SHARE = 0.3
 DATA_SEED = DEFAULT_SEED
@@ -95,6 +96,11 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
         train_len=len(replay_data) if replay_data is not None else None,
         val_len=len(val_data) if val_data is not None else None,
     )
+    check_ids_fit(
+        replay_data if replay_data is not None else [],
+        val_data if val_data is not None else [],
+        cfg,
+    )
     bytes_per_token = None
     if meta.get("train_bytes") and meta.get("train_tokens"):
         bytes_per_token = meta["train_bytes"] / meta["train_tokens"]
@@ -116,11 +122,8 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
     print(f"batch {batch}x{accum} | {batch * accum * cfg.ctx} tokens/step | {steps} steps of format {1 - replay:.0%}")
     print(f"lr {lr_max:g} -> {lr_min:g} | warmup {warmup} | replay {replay:.0%} of train.bin")
 
-    decay, nodecay = [], []
-    for p in model.parameters():
-        (decay if p.dim() >= 2 else nodecay).append(p)
     opt = torch.optim.AdamW(
-        [{"params": decay, "weight_decay": 0.1}, {"params": nodecay, "weight_decay": 0.0}],
+        adamw_param_groups(model, 0.1),
         lr=lr_max, betas=(0.9, 0.95), fused=(dev == "cuda"),
     )
 

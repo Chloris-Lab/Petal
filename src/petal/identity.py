@@ -1,6 +1,7 @@
 import random
 
 from petal import config
+from petal.math_data import ADD, DIV, MUL, SUB
 
 GROUPS = [
     (
@@ -45,7 +46,8 @@ GROUPS = [
     (
         ["Are you always right?", "Can I trust your answers?", "Do you make mistakes?", "Are your answers reliable?"],
         [
-            "Not always. I can make mistakes, especially with facts and math — please double-check anything important.",
+            "Not always. I can make mistakes, especially with facts and math — "
+            "please double-check anything important.",
             "Not always. With about {params}M parameters, my factual recall is limited — verify anything important.",
         ],
     ),
@@ -91,12 +93,6 @@ def identity_pairs(params_m, repeat=3, seed=0, version=None):
             for q in questions:
                 pairs.append((q, rng.choice(answers).format(params=params_m, version=version)))
     return pairs
-
-
-ADD = ["What is {a} + {b}?", "what is {a} + {b}", "what's {a}+{b}", "{a} + {b}", "How much is {a} plus {b}?"]
-SUB = ["What is {a} - {b}?", "what is {a} - {b}", "what's {a}-{b}", "{a} - {b}", "How much is {a} minus {b}?"]
-MUL = ["What is {a} * {b}?", "what is {a} x {b}", "what's {a}x{b}", "{a} x {b}", "How much is {a} times {b}?"]
-DIV = ["What is {a} / {b}?", "what is {a} / {b}", "what's {a}/{b}", "{a} / {b}", "How much is {a} divided by {b}?"]
 
 
 def pick(templates, rng):

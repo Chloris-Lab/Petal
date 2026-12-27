@@ -50,16 +50,14 @@ def test_existing_val_rebuilds_on_a_different_tokenizer(tmp_path, monkeypatch, c
     assert "another tokenizer" in capsys.readouterr().out
 
 
-def test_existing_val_stamps_the_hash_on_a_legacy_split(tmp_path, monkeypatch, capsys):
+def test_existing_val_rebuilds_a_legacy_split_without_a_hash(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(prep, "DATA_DIR", tmp_path)
     (tmp_path / "val_docs.json").write_text(
         json.dumps({"vocab": 32768, "lineage": "digit32k", "hashes": ["aa"]})
     )
     np.asarray([1, 2], dtype=np.uint16).tofile(tmp_path / "val.bin")
-    assert prep.existing_val(32768, "digit32k", "new") == ({"aa"}, 2)
-    stored = json.loads((tmp_path / "val_docs.json").read_text())
-    assert stored["tokenizer_sha256"] == "new"
-    assert "recording the current one" in capsys.readouterr().out
+    assert prep.existing_val(32768, "digit32k", "new") == (None, 0)
+    assert "has no tokenizer hash" in capsys.readouterr().out
 
 
 def test_stale_prep_without_meta_json(tmp_path):

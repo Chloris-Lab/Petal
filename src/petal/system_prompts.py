@@ -47,15 +47,18 @@ def date_pairs(count, seed=3):
 VARIATIONS = [
     (
         "Answer in one sentence.", "Explain what a linked list is used for.",
-        "A linked list is a structure that stores elements in sequence with pointers, useful when data changes size often.",
+        "A linked list is a structure that stores elements in sequence with pointers, "
+        "useful when data changes size often.",
     ),
     (
         "Answer with a numbered list.", "Give five tips to sleep better. Skip the intro.",
-        "1. Keep a fixed bedtime.\n2. Avoid screens before bed.\n3. Keep the room cool.\n4. Skip caffeine in the evening.\n5. Get daylight during the day.",
+        "1. Keep a fixed bedtime.\n2. Avoid screens before bed.\n3. Keep the room cool.\n"
+        "4. Skip caffeine in the evening.\n5. Get daylight during the day.",
     ),
     (
         "Answer with a short markdown list of four items.", "How do I start learning guitar?",
-        "- Practice 20 minutes daily.\n- Learn 4 basic chords first.\n- Play along with songs you like.\n- Pick songs you actually enjoy.",
+        "- Practice 20 minutes daily.\n- Learn 4 basic chords first.\n"
+        "- Play along with songs you like.\n- Pick songs you actually enjoy.",
     ),
     (
         "Reply in one word.", "What is 12 times 3?",
@@ -63,7 +66,8 @@ VARIATIONS = [
     ),
     (
         "Explain it to a 10-year-old.", "What is gravity?",
-        "Gravity is like an invisible hand that pulls everything toward the ground. It is why a dropped ball falls down and never up.",
+        "Gravity is like an invisible hand that pulls everything toward the ground. "
+        "It is why a dropped ball falls down and never up.",
     ),
     (
         "Be formal. No contractions.", "What's the capital of Canada?",
@@ -91,11 +95,13 @@ VARIATIONS = [
     ),
     (
         "Answer with a markdown list of four items.", "How do I keep houseplants alive?",
-        "- Water when the top soil is dry.\n- Give them bright indirect light.\n- Repot once a year.\n- Wipe the leaves now and then.",
+        "- Water when the top soil is dry.\n- Give them bright indirect light.\n"
+        "- Repot once a year.\n- Wipe the leaves now and then.",
     ),
     (
         "Give four numbered steps and nothing else.", "How to write email a whole team will read?",
-        "1. Open with the purpose in one sentence.\n2. List the actions with owners.\n3. Keep it under ten lines.\n4. Send it before the deadline.",
+        "1. Open with the purpose in one sentence.\n2. List the actions with owners.\n"
+        "3. Keep it under ten lines.\n4. Send it before the deadline.",
     ),
     (
         "Answer with a short intro line, then a three-item list.", "What should I pack for a beach day?",
@@ -111,7 +117,9 @@ VARIATIONS = [
     ),
     (
         "Give a numbered list of five quick wins.", "How to keep a desk tidy?",
-        "1. Bin everything you do not need.\n2. Keep one inbox tray.\n3. Files go in folders, not piles.\n4. Charge the phone away from the desk.\n5. Reset the desk before leaving.",
+        "1. Bin everything you do not need.\n2. Keep one inbox tray.\n"
+        "3. Files go in folders, not piles.\n4. Charge the phone away from the desk.\n"
+        "5. Reset the desk before leaving.",
     ),
 ]
 

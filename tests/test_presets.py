@@ -96,6 +96,11 @@ def test_data_vocab_guard(tmp_path):
     check_ids_fit(mm(train), mm(val), cfg)
     with pytest.raises(SystemExit):
         check_ids_fit(mm(train), mm(val), Cfg(vocab=4, dim=32, layers=1, heads=2, ffn=32, ctx=16))
+    empty = np.asarray([], dtype=np.uint16)
+    with pytest.raises(SystemExit):
+        check_ids_fit(mm(train), mm(val), Cfg(vocab=3, dim=32, layers=1, heads=2, ffn=32, ctx=16))
+    with pytest.raises(SystemExit):
+        check_ids_fit(np.asarray([4], dtype=np.uint16), empty, Cfg(vocab=4, dim=32, layers=1, heads=2, ffn=32, ctx=16))
 
 
 def test_prefetch_propagates_exception():

@@ -130,9 +130,15 @@ def tokenizer_reuse_guard(tok_path, meta_path, allow_stale):
             "Move data/ and the lineage tokenizer aside and re-run prep, "
             "or pass --allow-stale to keep them (not acceptable for reported runs)."
         )
-    print(f"Reusing existing tokenizer {tok_path}: it will not be retrained or re-verified against the decontamination filter.")
+    print(
+        f"Reusing existing tokenizer {tok_path}: it will not be retrained or "
+        "re-verified against the decontamination filter."
+    )
     if stale:
-        print("warning: proceeding with artifacts from before the decontamination filter (--allow-stale); not acceptable for reported runs")
+        print(
+            "warning: proceeding with artifacts from before the decontamination filter "
+            "(--allow-stale); not acceptable for reported runs"
+        )
 
 
 def train_tokenizer(vocab, n_docs, lineage="", bad=None):
@@ -172,10 +178,8 @@ def existing_val(vocab, lineage, tok_hash):
         )
         return None, 0
     if "tokenizer_sha256" not in stored:
-        print(f"data/{VAL_DOCS} has no tokenizer hash: recording the current one, keeping val.bin")
-        stored["tokenizer_sha256"] = tok_hash
-        docs.write_text(json.dumps(stored))
-        return set(stored["hashes"]), val.stat().st_size // 2
+        print(f"data/{VAL_DOCS} has no tokenizer hash: rebuilding val.bin")
+        return None, 0
     if stored["tokenizer_sha256"] != tok_hash:
         print(f"data/{VAL_DOCS} was built with another tokenizer: rebuilding val.bin")
         return None, 0
@@ -292,7 +296,11 @@ def prep(target_millions=120, size=None, vocab=None, tokenizer_docs=None, lineag
                 el = max(1e-6, time.time() - t0)
                 rate = progress / el / 1e6
                 eta = max(0, target - progress) / max(1e-6, rate * 1e6) / 60
-                print(f"  {progress / 1e6:.1f}M / {target / 1e6:.0f}M tokens | {rate:.2f}M tok/s | ETA {eta:.1f}min", flush=True)
+                print(
+                    f"  {progress / 1e6:.1f}M / {target / 1e6:.0f}M tokens | "
+                    f"{rate:.2f}M tok/s | ETA {eta:.1f}min",
+                    flush=True,
+                )
             if progress >= target:
                 break
     finally:
@@ -334,7 +342,10 @@ def prep(target_millions=120, size=None, vocab=None, tokenizer_docs=None, lineag
     }
     (DATA_DIR / "meta.json").write_text(json.dumps(meta, indent=2))
     mixture_report(meta)
-    print(f"val: {val_tokens / 1e6:.2f}M tokens | skipped {skipped} docs under {MIN_DOC_TOKENS} tokens | decontaminated {contaminated_docs} docs")
+    print(
+        f"val: {val_tokens / 1e6:.2f}M tokens | skipped {skipped} docs under "
+        f"{MIN_DOC_TOKENS} tokens | decontaminated {contaminated_docs} docs"
+    )
     if progress < target:
         print(f"STOPPED SHORT: {progress / 1e6:.1f}M / {target / 1e6:.0f}M tokens (a source ran dry)")
         sys.stdout.flush()
@@ -352,10 +363,18 @@ def main():
                     help="tokenizer lineage to prepare (default: follow --size)")
     ap.add_argument("--no-decontam", dest="decontam", action="store_false",
                     help="skip the 13-gram decontamination of the corpus (not allowed for reported runs)")
-    ap.add_argument("--allow-stale", dest="allow_stale", action="store_true",
-                    help="reuse a tokenizer and data written before the decontamination filter (not allowed for reported runs)")
+    ap.add_argument(
+        "--allow-stale",
+        dest="allow_stale",
+        action="store_true",
+        help="reuse a tokenizer and data written before the decontamination filter "
+        "(not allowed for reported runs)",
+    )
     args = ap.parse_args()
-    prep(args.millions, args.size, args.vocab, args.tokenizer_docs, args.lineage, args.decontam, args.allow_stale)
+    prep(
+        args.millions, args.size, args.vocab, args.tokenizer_docs,
+        args.lineage, args.decontam, args.allow_stale,
+    )
     sys.stdout.flush()
     os._exit(0)
 

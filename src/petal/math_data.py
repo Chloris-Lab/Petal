@@ -119,6 +119,8 @@ def table_pairs(seed=0):
 
 
 def synthetic_pairs(count, seed=1, table_share=0.1):
+    if count < 0:
+        raise ValueError("count must be non-negative")
     rng = random.Random(seed + 1)
     tables = table_pairs(seed)
     n_tables = min(count, int(count * table_share))
@@ -163,6 +165,8 @@ SKILLS = [(count_pair, 5), (sort_pair, 3), (reverse_pair, 2)]
 
 
 def skill_pairs(count, seed=2):
+    if count < 0:
+        raise ValueError("count must be non-negative")
     rng = random.Random(seed + 2)
     names = [f for f, w in SKILLS for _ in range(w)]
     return [rng.choice(names)(rng) for _ in range(count)]
@@ -235,6 +239,8 @@ def story_pair(rng):
 
 
 def story_pairs(count, seed=4):
+    if count < 0:
+        raise ValueError("count must be non-negative")
     rng = random.Random(seed + 4)
     return [story_pair(rng) for _ in range(count)]
 

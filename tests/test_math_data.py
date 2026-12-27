@@ -1,5 +1,7 @@
 import re
 
+import pytest
+
 from petal import math_data
 
 PLAIN = re.compile(r"^(-?\d+) ([+\-x/]) (\d+) = (-?\d+)\.$")
@@ -192,6 +194,15 @@ def test_story_pairs_are_correct_and_deterministic():
 def test_story_pairs_cover_every_kind():
     kinds = {story_label(answer) for _, answer in math_data.story_pairs(300, seed=22)}
     assert kinds == {"add", "sub", "mul", "div", "two"}
+
+
+def test_negative_counts_are_rejected():
+    with pytest.raises(ValueError):
+        math_data.synthetic_pairs(-1)
+    with pytest.raises(ValueError):
+        math_data.story_pairs(-1)
+    with pytest.raises(ValueError):
+        math_data.skill_pairs(-1)
 
 
 def test_story_answers_stay_short_and_plain():
