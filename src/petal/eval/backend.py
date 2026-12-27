@@ -156,6 +156,7 @@ class NativeLM(ScoringLM):
         )
         self._device = device
         self.pad_id = tokenizer.token_to_id("<eos>")
+        self.use_cache = True
 
     @classmethod
     def from_checkpoint(cls, path, device="cpu", batch_size=16, name=None, info=None):
@@ -179,3 +180,127 @@ class NativeLM(ScoringLM):
             logits[i, len(s) - t : len(s)].float().cpu().numpy()
             for i, (s, t) in enumerate(zip(seqs, tails))
         ]
+
+    def _cached_step(self, input_ids, past, key_mask, positions):
+        torch = self._torch
+        with torch.no_grad():
+            logits, past = self.model.forward_cached(
+                input_ids.to(self.dev),
+                past_key_values=past,
+                attention_mask=key_mask.to(self.dev) if key_mask is not None else None,
+                position_ids=positions.to(self.dev) if positions is not None else None,
+                last_only=True,
+            )
+            last = logits[:, -1, :].float().cpu().numpy()
+        return last, past
+
+    def _generation_spec(self, args):
+        context, gen_kwargs = args
+        until = gen_kwargs.get("until") or []
+        if isinstance(until, str):
+            until = [until]
+        limit = max(0, int(gen_kwargs.get("max_gen_toks", self.max_gen_toks)))
+        ids = self.tok_encode(context) or [self.prefix_token_id]
+        return {
+            "key": (context, gen_kwargs),
+            "ids": ids,
+            "until": list(until),
+            "limit": limit,
+        }
+
+    def _generate_single_uncached(self, spec):
+        if spec["limit"] <= 0:
+            return ""
+        ids, until, limit = spec["ids"], spec["until"], spec["limit"]
+        generated, text = [], ""
+        for _ in range(limit):
+            window = (ids + generated)[-self.max_length :]
+            nxt = int(np.argmax(self.logits_fn([window], [1])[0][-1]))
+            if nxt == self.eot_token_id:
+                break
+            generated.append(nxt)
+            text = self.tok_decode(generated)
+            stops = [text.index(s) for s in until if s and s in text]
+            if stops:
+                text = text[: min(stops)]
+                break
+        return text
+
+    def _generate_batch(self, specs):
+        torch = self._torch
+        B = len(specs)
+        windows = [spec["ids"] for spec in specs]
+        lengths = [len(ids) for ids in windows]
+        width = max(lengths)
+        input_ids = torch.full((B, width), self.pad_id, dtype=torch.long)
+        key_mask = torch.zeros((B, width), dtype=torch.bool)
+        positions = torch.zeros((B, width), dtype=torch.long)
+        for i, ids in enumerate(windows):
+            offset = width - len(ids)
+            input_ids[i, offset:] = torch.tensor(ids, dtype=torch.long)
+            key_mask[i, offset:] = True
+            positions[i, offset:] = torch.arange(len(ids), dtype=torch.long)
+        logits, past = self._cached_step(input_ids, None, key_mask, positions)
+        generated = [[] for _ in range(B)]
+        texts = [""] * B
+        active = [True] * B
+        limits = [spec["limit"] for spec in specs]
+        untils = [spec["until"] for spec in specs]
+        max_limit = max(limits)
+        for step in range(max_limit):
+            choices = logits.argmax(axis=-1)
+            chosen = [self.pad_id] * B
+            for i in range(B):
+                if not active[i]:
+                    continue
+                nxt = int(choices[i])
+                if nxt == self.eot_token_id:
+                    active[i] = False
+                    continue
+                generated[i].append(nxt)
+                text = self.tok_decode(generated[i])
+                texts[i] = text
+                chosen[i] = nxt
+                stops = [text.index(s) for s in untils[i] if s and s in text]
+                if stops:
+                    texts[i] = text[: min(stops)]
+                    active[i] = False
+                elif len(generated[i]) >= limits[i]:
+                    active[i] = False
+            if step == max_limit - 1 or not any(active):
+                break
+            feed = torch.full((B, 1), self.pad_id, dtype=torch.long)
+            next_pos = torch.zeros((B, 1), dtype=torch.long)
+            for i in range(B):
+                if active[i]:
+                    feed[i, 0] = chosen[i]
+                    next_pos[i, 0] = lengths[i] + len(generated[i]) - 1
+            key_mask = torch.cat([key_mask, torch.ones((B, 1), dtype=torch.bool)], dim=1)
+            logits, past = self._cached_step(feed, past, key_mask, next_pos)
+        return texts
+
+    def generate_until(self, requests, disable_tqdm=False):
+        specs = [self._generation_spec(r.args) for r in requests]
+        outputs = [""] * len(specs)
+        pending = []
+        for i, spec in enumerate(specs):
+            if spec["limit"] <= 0:
+                continue
+            safe = (
+                self.use_cache
+                and len(spec["ids"]) <= self.max_length
+                and len(spec["ids"]) + spec["limit"] - 1 <= self.max_length
+            )
+            pending.append((i, spec, safe))
+        safe_items = [(i, spec) for i, spec, safe in pending if safe]
+        for start in range(0, len(safe_items), self.batch_size):
+            chunk = safe_items[start : start + self.batch_size]
+            texts = self._generate_batch([spec for _, spec in chunk])
+            for (i, _), text in zip(chunk, texts):
+                outputs[i] = text
+        for i, spec, safe in pending:
+            if not safe:
+                outputs[i] = self._generate_single_uncached(spec)
+        for spec, text in zip(specs, outputs):
+            self.cache_hook.add_partial("generate_until", spec["key"], text)
+        return outputs
