@@ -9,16 +9,22 @@ from petal.eval.registry import REPORTS_DIR, RESULTS_DIR, SUITES_DIR, is_pinned,
 def suite_signature(suite):
     if isinstance(suite, dict):
         tasks = suite.get("tasks") or []
-        return (
+        base = (
             suite.get("name"),
             suite.get("num_fewshot"),
             tuple((t.get("name"), t.get("primary"), t.get("chance")) for t in tasks),
         )
-    return (
+        if suite.get("kind", "lm") == "chat":
+            return base + ("chat", suite.get("max_gen_toks"), suite.get("data_sha256"))
+        return base
+    base = (
         suite.name,
         suite.num_fewshot,
         tuple((t.name, t.primary, t.chance) for t in suite.tasks),
     )
+    if getattr(suite, "kind", "lm") == "chat":
+        return base + ("chat", suite.max_gen_toks, suite.data_sha256)
+    return base
 
 
 def run_provisional(meta, model):
@@ -338,6 +344,7 @@ def human_number(n):
 
 
 BASE_FORMAT_NOTE = "The assistant is evaluated in base format, not a verdict of chat quality."
+CHAT_BASE_NOTE = "Every checkpoint answers the same frozen chat prompts with greedy decoding."
 
 
 def write_report(suite, rows, reports_dir, stem, with_base=False):
@@ -357,7 +364,8 @@ def write_report(suite, rows, reports_dir, stem, with_base=False):
         "",
     ]
     if with_base:
-        parts += [f"> {BASE_FORMAT_NOTE}", ""]
+        note = CHAT_BASE_NOTE if getattr(suite, "kind", "lm") == "chat" else BASE_FORMAT_NOTE
+        parts += [f"> {note}", ""]
     warnings = consistency_warnings(rows)
     if warnings:
         parts += ["> **Warnings**", ">"] + [f"> - {w}" for w in warnings] + [""]

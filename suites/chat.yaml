@@ -1,0 +1,16 @@
+name: chat
+kind: chat
+description: Frozen held-out chat suite scored with greedy decoding in the exact training prompt format.
+data_dir: chat
+max_gen_toks: 128
+num_fewshot: 0
+limit: null
+batch_size: 8
+tasks:
+  - {name: identity, file: identity.jsonl, primary: acc, chance: null}
+  - {name: format, file: format.jsonl, primary: acc, chance: null}
+  - {name: arithmetic, file: arithmetic.jsonl, primary: acc, chance: 0.0}
+  - {name: word_problems, file: word_problems.jsonl, primary: acc, chance: 0.0}
+  - {name: dates, file: dates.jsonl, primary: acc, chance: 0.0}
+  - {name: uncertainty, file: uncertainty.jsonl, primary: acc, chance: null}
+  - {name: conversation, file: conversation.jsonl, primary: acc, chance: null}

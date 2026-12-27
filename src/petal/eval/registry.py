@@ -40,6 +40,7 @@ class Task:
     name: str
     primary: str
     chance: float | None = None
+    file: str | None = None
 
 
 @dataclass
@@ -50,6 +51,10 @@ class Suite:
     limit: int | None
     batch_size: int
     tasks: list
+    kind: str = "lm"
+    data_dir: str | None = None
+    max_gen_toks: int = 256
+    data_sha256: str | None = None
 
 
 def is_pinned(model):
@@ -77,6 +82,28 @@ def load_registry(path=REGISTRY_PATH):
     return models
 
 
+def chat_data_dir(suite, directory=SUITES_DIR):
+    if not suite.data_dir:
+        raise ValueError(f"{suite.name}: a chat suite needs 'data_dir'")
+    return Path(directory) / suite.data_dir
+
+
+def chat_data_sha256(suite, directory=SUITES_DIR):
+    digest = hashlib.sha256()
+    root = chat_data_dir(suite, directory)
+    for task in suite.tasks:
+        if not task.file:
+            raise ValueError(f"{suite.name}/{task.name}: a chat task needs 'file'")
+        path = root / task.file
+        if not path.exists():
+            raise SystemExit(f"File not found: {path}")
+        digest.update(task.name.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def load_suite(name, directory=SUITES_DIR):
     path = Path(directory) / f"{name}.yaml"
     if not path.exists():
@@ -84,14 +111,23 @@ def load_suite(name, directory=SUITES_DIR):
         raise SystemExit(f"Unknown suite {name!r}. Available: {available}")
     data = yaml.safe_load(path.read_text())
     tasks = [Task(**t) for t in data["tasks"]]
-    return Suite(
+    kind = data.get("kind", "lm")
+    if kind not in ("lm", "chat"):
+        raise SystemExit(f"{name}: unknown suite kind {kind!r}")
+    suite = Suite(
         name=data["name"],
         description=data.get("description", ""),
         num_fewshot=data["num_fewshot"],
         limit=data.get("limit"),
         batch_size=data["batch_size"],
         tasks=tasks,
+        kind=kind,
+        data_dir=data.get("data_dir"),
+        max_gen_toks=int(data.get("max_gen_toks", 256)),
     )
+    if kind == "chat":
+        suite.data_sha256 = chat_data_sha256(suite, directory)
+    return suite
 
 
 def models_dir():

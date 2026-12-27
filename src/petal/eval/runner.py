@@ -14,7 +14,7 @@ from lm_eval import simple_evaluate
 from lm_eval.utils import handle_non_serializable
 
 from petal.eval import PROTOCOL_VERSION
-from petal.eval.registry import RESULTS_DIR, ROOT, is_pinned, verify_native
+from petal.eval.registry import RESULTS_DIR, ROOT, SUITES_DIR, is_pinned, verify_native
 
 
 def git_state(path):
@@ -150,6 +150,7 @@ def run_suite(
     lm=None,
     task_manager=None,
     results_dir=RESULTS_DIR,
+    suites_dir=SUITES_DIR,
 ):
     repo = git_state(ROOT)
     if require_clean and repo["dirty"] is not False:
@@ -159,8 +160,14 @@ def run_suite(
         target, fingerprints = {"model": lm}, {}
     else:
         target, fingerprints = build_target(model, device, suite.batch_size, allow_unpinned)
+    if getattr(suite, "kind", "lm") == "chat":
+        from petal.eval.chat import build_chat_tasks
+
+        tasks = build_chat_tasks(suite, suites_dir)
+    else:
+        tasks = [t.name for t in suite.tasks]
     kwargs = dict(
-        tasks=[t.name for t in suite.tasks],
+        tasks=tasks,
         num_fewshot=suite.num_fewshot,
         batch_size=suite.batch_size,
         limit=suite.limit,
