@@ -53,7 +53,12 @@ from petal.sft_utils import (
     supervised_tokens,
     validate_share,
 )
-from petal.training import adamw_param_groups, check_data_matches, check_ids_fit
+from petal.training import (
+    adamw_param_groups,
+    check_data_matches,
+    check_ids_fit,
+    data_fingerprint,
+)
 
 VAL_SIZE = 500
 MATH_MAX_SHARE = 0.3
@@ -118,7 +123,10 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
             DATA_DIR / "meta.json", cfg, train_len=len(replay_data), val_len=val_len
         )
         check_ids_fit(replay_data, [], cfg)
+        data_fp = data_fingerprint(DATA_DIR)
         print(f"replay: {replay:.0%} of microbatches are raw windows from train.bin")
+    else:
+        data_fp = None
 
     n_params = sum(p.numel() for p in model.parameters())
 
@@ -268,6 +276,8 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
             sys.exit("The saved run used different mix or replay settings")
         if "decontam" in saved_mix and saved_mix["decontam"] != decontam:
             sys.exit("The saved run used different mix or replay settings")
+        if "data" in state and state["data"] != data_fp:
+            sys.exit("The saved run used different data files (data/ changed since the state was saved)")
         for key, current in (("lr_max", lr_max), ("lr_min", lr_min), ("warmup", warmup)):
             if key in state and state[key] != current:
                 sys.exit(f"The saved run used a different {key} setting")
@@ -339,6 +349,7 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
                 kind="assistant", step=step, epoch=ep + 1, total_steps=total,
                 val_loss=val_loss, best_val=best, optimizer=opt.state_dict(),
                 seed=seed, mix=mix, lr_max=lr_max, lr_min=lr_min, warmup=warmup,
+                data=data_fp,
             )
     state_path.unlink(missing_ok=True)
     if replay_data is not None:

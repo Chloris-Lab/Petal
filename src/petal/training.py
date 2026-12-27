@@ -1,12 +1,13 @@
 import json
 import sys
 from dataclasses import replace
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 
 from petal.checkpoints import rank
-from petal.config import get_preset, tokenizer_path
+from petal.config import DATA_DIR, get_preset, tokenizer_path
 from petal.hashing import sha256_file
 
 HPARAMS = {
@@ -137,6 +138,20 @@ def init_step(ck, path):
     if ck.get("step") is not None:
         return int(ck["step"])
     return rank(path)[0]
+
+
+def data_fingerprint(data_dir=DATA_DIR):
+    result = {}
+    for name in ("meta.json", "train.bin", "val.bin"):
+        path = Path(data_dir) / name
+        if not path.exists():
+            continue
+        stat = path.stat()
+        entry = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        if name == "meta.json":
+            entry["sha256"] = sha256_file(path)
+        result[name] = entry
+    return result
 
 
 def adamw_param_groups(model, weight_decay):

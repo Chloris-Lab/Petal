@@ -285,6 +285,29 @@ def test_verify_native_refuses_unpinned(tmp_path):
     assert found == fp
 
 
+def test_verify_native_checks_present_hash_with_allow_unpinned(tmp_path):
+    from petal.eval.registry import Model, fingerprint, verify_native
+
+    model = Model(
+        name="x",
+        kind="native",
+        family="f",
+        params=1,
+        non_embedding_params=1,
+        tokens_seen=1,
+        checkpoint="m.pt",
+    )
+    (tmp_path / "m.pt").write_bytes(b"ckpt")
+    (tmp_path / "tok.json").write_bytes(b"tok")
+    fp = fingerprint(model, base=tmp_path)
+    model.sha256 = "wrong"
+    with pytest.raises(SystemExit):
+        verify_native(model, allow_unpinned=True, base=tmp_path)
+    model.sha256 = fp["sha256"]
+    _, found = verify_native(model, allow_unpinned=True, base=tmp_path)
+    assert found == fp
+
+
 def test_save_run_collect_and_report(tmp_path):
     import json
 

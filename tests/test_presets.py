@@ -103,6 +103,24 @@ def test_data_vocab_guard(tmp_path):
         check_ids_fit(np.asarray([4], dtype=np.uint16), empty, Cfg(vocab=4, dim=32, layers=1, heads=2, ffn=32, ctx=16))
 
 
+def test_data_fingerprint_tracks_data_changes(tmp_path):
+    import json
+
+    from petal.training import data_fingerprint
+
+    (tmp_path / "meta.json").write_text(json.dumps({"vocab": 32768}))
+    (tmp_path / "train.bin").write_bytes(b"train")
+    (tmp_path / "val.bin").write_bytes(b"val")
+    first = data_fingerprint(tmp_path)
+    assert first["meta.json"]["sha256"]
+    assert data_fingerprint(tmp_path) == first
+    (tmp_path / "meta.json").write_text(json.dumps({"vocab": 16384}))
+    assert data_fingerprint(tmp_path) != first
+    (tmp_path / "meta.json").write_text(json.dumps({"vocab": 32768}))
+    (tmp_path / "train.bin").write_bytes(b"other")
+    assert data_fingerprint(tmp_path) != first
+
+
 def test_prefetch_propagates_exception():
     from petal.prep import prefetch
 

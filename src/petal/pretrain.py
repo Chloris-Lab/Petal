@@ -82,6 +82,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
     train, val = data["train"], data["val"]
     meta = check_data_matches(DATA_DIR / "meta.json", cfg, train_len=len(train), val_len=len(val))
     check_ids_fit(train, val, cfg)
+    data_fp = data_fingerprint(DATA_DIR)
     bytes_per_token = None
     if meta.get("train_bytes") and meta.get("train_tokens"):
         bytes_per_token = meta["train_bytes"] / meta["train_tokens"]
@@ -136,6 +137,8 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
             sys.exit(f"The saved run used seed {state.get('seed')}, not {seed}")
         if "cfg" in state and cfg_from(state["cfg"]) != cfg:
             sys.exit("The saved run used a different model configuration")
+        if "data" in state and state["data"] != data_fp:
+            sys.exit("The saved run used different data files (data/ changed since the state was saved)")
         for key, current in (
             ("batch", batch), ("accum", accum), ("lr_max", lr_max), ("lr_cont", lr_cont),
             ("lr_min", lr_min), ("warmup", warmup_requested),
@@ -310,7 +313,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
                 kind="base", step=done, total_steps=steps, val_loss=val_loss, bits_per_byte=bpb,
                 phase_start=phase_start, optimizer=opt.state_dict(), kd=kd, seed=seed,
                 batch=batch, accum=accum, lr_max=lr_max, lr_cont=lr_cont, lr_min=lr_min,
-                warmup=warmup_requested,
+                warmup=warmup_requested, data=data_fp,
             )
         if done % milestone_every == 0 and done != steps:
             if last_eval != done:

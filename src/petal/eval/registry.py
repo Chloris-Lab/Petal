@@ -163,13 +163,17 @@ def verify_native(model, allow_unpinned=False, base=None):
     checkpoint, _ = native_paths(model, base)
     actual = fingerprint(model, base)
     expected = {"sha256": model.sha256, "tokenizer_sha256": model.tokenizer_sha256}
-    if None in expected.values():
-        if not allow_unpinned:
-            raise SystemExit(
-                f"{model.name} has no fingerprint in models.yaml. "
-                f"Run `petal-eval fingerprint {model.name}`, copy the values, or pass --allow-unpinned for a local run."
-            )
-    elif actual != expected:
+    missing = [key for key, value in expected.items() if value is None]
+    if missing and not allow_unpinned:
+        raise SystemExit(
+            f"{model.name} has no fingerprint in models.yaml. "
+            f"Run `petal-eval fingerprint {model.name}`, copy the values, or pass --allow-unpinned for a local run."
+        )
+    mismatches = [
+        key for key, value in expected.items()
+        if value is not None and actual[key] != value
+    ]
+    if mismatches:
         raise SystemExit(
             f"{model.name}: the files on disk do not match models.yaml.\n"
             f"  expected {expected}\n  found    {actual}"
