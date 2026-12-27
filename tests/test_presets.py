@@ -45,6 +45,7 @@ def test_resolve_device():
 
 
 def test_size_millions_rounds_to_tens():
+    assert size_millions(34_087_424) == 34
     assert size_millions(42_476_032) == 40
     assert size_millions(69_975_680) == 70
     assert size_millions(152_596_224) == 150

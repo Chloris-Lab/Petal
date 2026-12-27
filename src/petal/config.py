@@ -80,7 +80,10 @@ def resolve_device(name):
 
 
 def size_millions(n_params):
-    return round(n_params / 1e7) * 10
+    millions = n_params / 1e6
+    if millions < 40:
+        return round(millions)
+    return round(millions / 10) * 10
 
 
 PRESETS = {
