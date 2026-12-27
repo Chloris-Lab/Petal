@@ -2,8 +2,8 @@ import pytest
 import torch
 
 from petal.config import Cfg
-from petal.pretrain import kd_loss, validate_teacher
-from petal.teacher import to_native_state_dict
+from petal.pretrain import kd_loss, init_step, validate_teacher
+from petal.teacher import teacher_cfg, to_native_state_dict
 
 
 def test_kd_loss_is_zero_for_equal_logits():
@@ -35,6 +35,24 @@ def test_validate_teacher():
         validate_teacher(Cfg(vocab=16384, ctx=512), Cfg(vocab=32768, ctx=512))
     with pytest.raises(SystemExit):
         validate_teacher(Cfg(vocab=32768, ctx=256), Cfg(vocab=32768, ctx=512))
+    with pytest.raises(SystemExit):
+        validate_teacher(teacher_cfg(), Cfg(vocab=32768, ctx=2048, lineage="digit32k"))
+
+
+def test_teacher_cfg_is_legacy_classic_32k():
+    cfg = teacher_cfg()
+    assert cfg.vocab == 32768
+    assert cfg.ctx == 512
+    assert cfg.lineage == ""
+    validate_teacher(cfg, Cfg(vocab=32768, ctx=512, lineage=""))
+
+
+def test_init_step_prefers_checkpoint_metadata_over_milestone_name(tmp_path):
+    path = tmp_path / "petal-1-150M-base-53375steps.at5000.pt"
+    assert init_step({"step": 5000}, path) == 5000
+    fallback = tmp_path / "petal-1-150M-base-500steps.pt"
+    fallback.write_bytes(b"x")
+    assert init_step({}, fallback) == 500
 
 
 def test_to_native_state_dict():

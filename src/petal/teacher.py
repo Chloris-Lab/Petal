@@ -1,4 +1,5 @@
 import argparse
+from dataclasses import replace
 from pathlib import Path
 
 import torch
@@ -15,6 +16,11 @@ WEIGHTS_SHA256 = "4dd1bf4a84a52272456a89d2bf7555f595bc1638bbaf21cd33a518fe0d3755
 SIZE = "150M"
 STEPS = 34332
 VAL_LOSS = 2.9408972710371017
+LEGACY_CTX = 512
+
+
+def teacher_cfg():
+    return replace(get_preset(SIZE), ctx=LEGACY_CTX, lineage="")
 
 
 def to_native_state_dict(sd):
@@ -47,7 +53,7 @@ def main():
     ap.add_argument("--no-verify", action="store_true")
     args = ap.parse_args()
 
-    cfg = get_preset(SIZE)
+    cfg = teacher_cfg()
     local = Path(snapshot_download(REPO, revision=REVISION, allow_patterns=["base/*"]))
     weights = local / "base" / "model.safetensors"
     actual = sha256_file(weights)

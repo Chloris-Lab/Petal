@@ -191,8 +191,9 @@ def conversation_segments(system, turns):
     segments = []
     if system:
         segments.append(("System: " + system.strip() + "\n", False))
-    for question, answer in turns:
-        segments.append((f"User: {question.strip()}\nAssistant:", False))
+    for index, (question, answer) in enumerate(turns):
+        lead = "\n" if index else ""
+        segments.append((f"{lead}User: {question.strip()}\nAssistant:", False))
         segments.append((" " + answer.strip(), True))
     return segments
 
@@ -408,6 +409,12 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
     validate_share("--replay", replay)
     validate_share("--ai-share", ai_share)
     validate_share("--math-share", math_share)
+    if epochs <= 0:
+        sys.exit("epochs must be positive")
+    if bs is not None and bs <= 0:
+        sys.exit("--bs must be positive")
+    if accum is not None and accum <= 0:
+        sys.exit("--accum must be positive")
     seed_all(seed)
     dev = resolve_device(device)
     base = resolve_checkpoint(base)
@@ -529,12 +536,18 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
     accum = dacc if accum is None else accum
     per_epoch = len(train) // (bs * accum)
     total = per_epoch * epochs
+    if per_epoch <= 0:
+        sys.exit("not enough training examples for one batch")
     if lr_max is None:
         lr_max = 1e-4
     if lr_min is None:
         lr_min = 1e-5
     if warmup is None:
         warmup = 100
+    if lr_max < 0 or lr_min < 0:
+        sys.exit("learning rates must be non-negative")
+    if warmup < 0:
+        sys.exit("--warmup must be non-negative")
     opt = torch.optim.AdamW(
         adamw_param_groups(model, 0.01),
         lr=lr_max, betas=(0.9, 0.95),
@@ -556,7 +569,7 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
 
     best = float("inf")
     step, start_epoch = 0, 0
-    mix = {"ai_share": ai_share, "math_share": math_share, "replay": replay}
+    mix = {"ai_share": ai_share, "math_share": math_share, "replay": replay, "decontam": decontam}
     if resume:
         if not state_path.exists():
             sys.exit(f"Nothing to resume: {state_path.name} not found")
@@ -565,8 +578,15 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
             sys.exit(f"The saved run targets {state['total_steps']} steps, not {total}")
         if state.get("seed", seed) != seed:
             sys.exit(f"The saved run used seed {state.get('seed')}, not {seed}")
-        if state.get("mix", mix) != mix:
+        saved_mix = state.get("mix", {})
+        expected_mix = {"ai_share": ai_share, "math_share": math_share, "replay": replay}
+        if any(saved_mix.get(key) != value for key, value in expected_mix.items()):
             sys.exit("The saved run used different mix or replay settings")
+        if "decontam" in saved_mix and saved_mix["decontam"] != decontam:
+            sys.exit("The saved run used different mix or replay settings")
+        for key, current in (("lr_max", lr_max), ("lr_min", lr_min), ("warmup", warmup)):
+            if key in state and state[key] != current:
+                sys.exit(f"The saved run used a different {key} setting")
         model.load_state_dict(state["model"])
         opt.load_state_dict(state["optimizer"])
         step, start_epoch, best = state["step"], state["epoch"], state["best_val"]
@@ -604,13 +624,16 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
             gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             if not math.isfinite(step_loss) or not math.isfinite(gnorm.item()):
                 print(f"!! non-finite value at step {step}. Stopping.")
-                return
+                sys.exit(1)
             opt.step()
             opt.zero_grad(set_to_none=True)
             if step % 25 == 0:
                 print(f"epoch {ep + 1}/{epochs} | step {step:4d}/{total} | loss {step_loss:.3f} | {time.time() - t0:.0f}s")
             step += 1
         val_loss = evaluate()
+        if not math.isfinite(val_loss):
+            print(f"!! non-finite validation loss at epoch {ep + 1}. Stopping.")
+            sys.exit(1)
         print(
             f">> epoch {ep + 1} done | val loss {val_loss:.3f} "
             f"| replay {epoch_replay}/{epoch_batches} microbatches ({epoch_replay / max(1, epoch_batches):.1%})"
@@ -628,7 +651,7 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
                 state_path, model, cfg,
                 kind="assistant", step=step, epoch=ep + 1, total_steps=total,
                 val_loss=val_loss, best_val=best, optimizer=opt.state_dict(),
-                seed=seed, mix=mix,
+                seed=seed, mix=mix, lr_max=lr_max, lr_min=lr_min, warmup=warmup,
             )
     state_path.unlink(missing_ok=True)
     if replay_data is not None:

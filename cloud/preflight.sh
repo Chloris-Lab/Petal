@@ -9,8 +9,8 @@ case "$SIZE" in
 esac
 EXPECT_VOCAB="${VOCAB:-$BASELINE_VOCAB}"
 case "$SIZE" in
-  150M) TOK="models/digit32k/tok.json" ;;
-  *)    TOK="models/$((EXPECT_VOCAB / 1024))k/tok.json" ;;
+  150M) TOK="models/digit32k/tok.json"; EXPECT_LINEAGE="digit32k" ;;
+  *)    TOK="models/$((EXPECT_VOCAB / 1024))k/tok.json"; EXPECT_LINEAGE="" ;;
 esac
 
 fail=0
@@ -21,17 +21,31 @@ say "SIZE=$SIZE EXPECT_VOCAB=$EXPECT_VOCAB${VOCAB:+ (VOCAB override)}"
 
 if [ -f data/meta.json ]; then
   have=$(uv run python -c "import json; print(json.load(open('data/meta.json')).get('vocab'))")
-  say "data/meta.json vocab=$have"
-  if [ "$have" != "$EXPECT_VOCAB" ]; then
+  have_lineage=$(uv run python -c "import json; print(json.load(open('data/meta.json')).get('lineage', ''))")
+  say "data/meta.json vocab=$have lineage=$have_lineage"
+  if [ "$have" != "$EXPECT_VOCAB" ] || [ "$have_lineage" != "$EXPECT_LINEAGE" ]; then
     if [ "${PREP_FORCE:-0}" = "1" ]; then
-      say "PREP_FORCE=1: prep will overwrite data/ (vocab $have -> $EXPECT_VOCAB)."
+      say "PREP_FORCE=1: prep will overwrite data/ (vocab $have -> $EXPECT_VOCAB, lineage $have_lineage -> $EXPECT_LINEAGE)."
     else
-      warn "data/ holds vocab=$have but SIZE=$SIZE needs vocab=$EXPECT_VOCAB."
+      warn "data/ holds vocab=$have lineage=$have_lineage but SIZE=$SIZE needs vocab=$EXPECT_VOCAB lineage=$EXPECT_LINEAGE."
       warn "Move data/ aside, or run with PREP_FORCE=1."
     fi
   fi
+  if ! uv run python - <<'PY'
+import json
+from pathlib import Path
+
+meta = json.loads(Path("data/meta.json").read_text())
+stale = "skipped_contaminated_docs" not in meta or meta.get("decontaminated") is False
+if stale:
+    print("data/meta.json lacks the decontamination signature; prep would refuse without --allow-stale.")
+raise SystemExit(1 if stale else 0)
+PY
+  then
+    warn "data/ was produced without the decontamination filter: regenerate it with prep."
+  fi
 else
-  say "data/meta.json: absent (fresh volume, prep will create vocab=$EXPECT_VOCAB)"
+  say "data/meta.json: absent (fresh volume, prep will create vocab=$EXPECT_VOCAB lineage=$EXPECT_LINEAGE)"
 fi
 
 if [ -f data/meta.json ]; then

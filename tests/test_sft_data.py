@@ -72,6 +72,14 @@ class FakeTokenizer:
         return FakeEncoding(text)
 
 
+def test_conversation_segments_keep_newlines_between_turns():
+    segments = sft.conversation_segments("S", [("q0", "a0"), ("q1", "a1")])
+    text = "".join(part for part, _ in segments)
+    assert text == "System: S\nUser: q0\nAssistant: a0\nUser: q1\nAssistant: a1"
+    unsystemed = sft.conversation_segments(None, [("q0", "a0"), ("q1", "a1")])
+    assert "".join(part for part, _ in unsystemed) == "User: q0\nAssistant: a0\nUser: q1\nAssistant: a1"
+
+
 def test_encode_drops_conversations_with_identity_leak():
     tok = FakeTokenizer()
     leaky = sft.conversation_segments(None, [("Who are you?", "I'm OpenAssistant, trained by LAION.")])

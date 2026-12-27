@@ -116,7 +116,9 @@ def stale_prep(meta_path):
         prev = json.loads(meta_path.read_text())
     except json.JSONDecodeError:
         return True
-    return "skipped_contaminated_docs" not in prev
+    if not isinstance(prev, dict):
+        return True
+    return "skipped_contaminated_docs" not in prev or prev.get("decontaminated") is False
 
 
 def tokenizer_reuse_guard(tok_path, meta_path, allow_stale):
@@ -146,6 +148,12 @@ def train_tokenizer(vocab, n_docs, lineage="", bad=None):
     t0 = time.time()
     docs = tokenizer_texts(n_docs, texts(), bad)
     tok.train_from_iterator(docs, trainer)
+    actual = tok.get_vocab_size()
+    if actual != vocab:
+        raise SystemExit(
+            f"Tokenizer trained vocab={actual} but vocab={vocab} was requested: "
+            "increase --tokenizer-docs or lower --vocab."
+        )
     print(f"tokenizer: vocab={vocab} lineage={lineage or 'classic'} from {n_docs} docs in {time.time() - t0:.0f}s")
     path.parent.mkdir(parents=True, exist_ok=True)
     tok.save(str(path))
@@ -196,6 +204,12 @@ def prep(target_millions=120, size=None, vocab=None, tokenizer_docs=None, lineag
         lineage = get_preset(size).lineage if size else ""
     if tokenizer_docs is None:
         tokenizer_docs = TOKENIZER_DOCS_LARGE_VOCAB if vocab > Cfg().vocab else TOKENIZER_DOCS
+    if not 0 < vocab <= 65536:
+        raise SystemExit("--vocab must be in [1, 65536] (token ids are stored as uint16)")
+    if target_millions <= 0:
+        raise SystemExit("target token budget must be positive")
+    if tokenizer_docs <= 0:
+        raise SystemExit("--tokenizer-docs must be positive")
     tok_path = tokenizer_path(vocab, lineage)
     if tok_path.exists():
         existing = Tokenizer.from_file(str(tok_path)).get_vocab_size()
@@ -299,6 +313,7 @@ def prep(target_millions=120, size=None, vocab=None, tokenizer_docs=None, lineag
         "tokenizer_sha256": tok_hash,
         "seed": SEED,
         "min_doc_tokens": MIN_DOC_TOKENS,
+        "decontaminated": bool(decontam),
         "train_tokens": train_tokens,
         "val_tokens": val_tokens,
         "train_bytes": train_bytes,

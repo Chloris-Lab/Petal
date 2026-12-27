@@ -107,10 +107,13 @@ test)
   uv run pytest
   ;;
 prep)
+  expected_lineage=""
+  if [ "$SIZE" = "150M" ]; then expected_lineage="digit32k"; fi
   if [ -f data/meta.json ]; then
     have=$(uv run python -c "import json; print(json.load(open('data/meta.json')).get('vocab'))")
-    if [ "$have" != "$EXPECT_VOCAB" ] && [ "${PREP_FORCE:-0}" != "1" ]; then
-      echo "data/ holds vocab=$have, but SIZE=$SIZE needs vocab=$EXPECT_VOCAB." >&2
+    have_lineage=$(uv run python -c "import json; print(json.load(open('data/meta.json')).get('lineage', ''))")
+    if { [ "$have" != "$EXPECT_VOCAB" ] || [ "$have_lineage" != "$expected_lineage" ]; } && [ "${PREP_FORCE:-0}" != "1" ]; then
+      echo "data/ holds vocab=$have lineage=$have_lineage, but SIZE=$SIZE needs vocab=$EXPECT_VOCAB lineage=$expected_lineage." >&2
       echo "Move data/ aside, or set PREP_FORCE=1 to overwrite it." >&2
       exit 1
     fi

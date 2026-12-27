@@ -96,6 +96,11 @@ def check_data_matches(meta_path, cfg, tok_path=None, train_len=None, val_len=No
         print("warning: no data/meta.json (data predates vocab tracking)")
         return {}
     meta = json.loads(meta_path.read_text())
+    if meta.get("complete") is False:
+        raise SystemExit(
+            "data/meta.json records an incomplete prep (complete: false). "
+            "Regenerate data/ with prep before training."
+        )
     if meta.get("vocab") != cfg.vocab:
         raise SystemExit(
             f"data/meta.json has vocab={meta.get('vocab')} but the {cfg.vocab} preset needs vocab={cfg.vocab}. "
@@ -137,7 +142,6 @@ def check_ids_fit(train, val, cfg):
 
 
 def resolve_cfg(size, dim=None, layers=None, heads=None, ffn=None, vocab=None, ctx=None):
-    """--size preset as the base, then any architecture flag passed explicitly."""
     cfg = get_preset(size)
     changed = {
         k: v
@@ -145,13 +149,19 @@ def resolve_cfg(size, dim=None, layers=None, heads=None, ffn=None, vocab=None, c
                      "vocab": vocab, "ctx": ctx}.items()
         if v is not None
     }
+    if any(v <= 0 for v in changed.values()):
+        sys.exit("architecture overrides must be positive integers")
     if changed:
         cfg = replace(cfg, **changed)
     if cfg.dim % cfg.heads != 0:
         sys.exit(f"dim ({cfg.dim}) must be divisible by heads ({cfg.heads})")
-    if any(v is not None and v <= 0 for v in changed.values()):
-        sys.exit("architecture overrides must be positive integers")
     return cfg
+
+
+def init_step(ck, path):
+    if ck.get("step") is not None:
+        return int(ck["step"])
+    return rank(path)[0]
 
 
 def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=None, heads=None,
@@ -164,6 +174,13 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
     lr_cont = hp["lr_cont"] if lr_cont is None else lr_cont
     lr_min = hp["lr_min"] if lr_min is None else lr_min
     warmup = hp["warmup"] if warmup is None else warmup
+    warmup_requested = warmup
+    if steps <= 0:
+        sys.exit("steps must be positive")
+    if lr_max < 0 or lr_cont < 0 or lr_min < 0:
+        sys.exit("learning rates must be non-negative")
+    if warmup < 0:
+        sys.exit("--warmup must be non-negative")
     dev = resolve_device(device)
     seed_all(seed)
     if dev == "cuda":
@@ -177,9 +194,17 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
         save_every = 1000
     if milestone_every is None:
         milestone_every = 10000 if size == "150M" else 5000
+    if save_every <= 0:
+        sys.exit("--save-every must be positive")
+    if milestone_every <= 0:
+        sys.exit("--milestone-every must be positive")
     db, da = default_batch(dev, size, cfg.ctx)
     batch = db if batch is None else batch
     accum = da if accum is None else accum
+    if batch <= 0:
+        sys.exit("--batch must be positive")
+    if accum <= 0:
+        sys.exit("--accum must be positive")
 
     data = {
         s: np.memmap(str(DATA_DIR / f"{s}.bin"), dtype=np.uint16, mode="r")
@@ -243,6 +268,14 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
             sys.exit(f"The saved run targets {state['total_steps']} steps, not {steps}")
         if state.get("seed", seed) != seed:
             sys.exit(f"The saved run used seed {state.get('seed')}, not {seed}")
+        if "cfg" in state and cfg_from(state["cfg"]) != cfg:
+            sys.exit("The saved run used a different model configuration")
+        for key, current in (
+            ("batch", batch), ("accum", accum), ("lr_max", lr_max), ("lr_cont", lr_cont),
+            ("lr_min", lr_min), ("warmup", warmup_requested),
+        ):
+            if key in state and state[key] != current:
+                sys.exit(f"The saved run used a different {key} setting")
         if state.get("kd") != kd:
             sys.exit(
                 "The saved run used different distillation settings (--teacher/--kd-weight/--kd-temp)"
@@ -260,7 +293,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
             ck = read_checkpoint(init_path, dev)
             if cfg_from(ck["cfg"]) != cfg:
                 sys.exit(f"{init_path.name} was trained with a different configuration")
-            phase_start = rank(init_path)[0]
+            phase_start = init_step(ck, init_path)
             if phase_start >= steps:
                 sys.exit(f"{init_path.name} already has {phase_start} steps, ask for more than that")
             model.load_state_dict(ck["model"])
@@ -339,6 +372,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
         return sum(ls) / len(ls)
 
     val_loss = None
+    last_eval = None
     t0 = time.time()
     t_last, done_last = t0, start
     for step in range(start, steps):
@@ -370,7 +404,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
             print(f"!! non-finite value at step {step} (loss={loss_val}, gnorm={gnorm_val}). Stopping.")
             if state_path.exists():
                 print(f"Last saved state: {state_path.name} (continue with --resume).")
-            return
+            sys.exit(1)
         opt.step()
         opt.zero_grad(set_to_none=True)
 
@@ -394,6 +428,10 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
         done = step + 1
         if done % save_every == 0 or done == steps:
             val_loss = evaluate()
+            last_eval = done
+            if not math.isfinite(val_loss):
+                print(f"!! non-finite validation loss at step {done}. Stopping.")
+                sys.exit(1)
             bpb = bits_per_byte(val_loss)
             print(
                 f"  >> val loss {val_loss:.3f}"
@@ -404,13 +442,22 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
                 state_path, model, cfg,
                 kind="base", step=done, total_steps=steps, val_loss=val_loss, bits_per_byte=bpb,
                 phase_start=phase_start, optimizer=opt.state_dict(), kd=kd, seed=seed,
+                batch=batch, accum=accum, lr_max=lr_max, lr_cont=lr_cont, lr_min=lr_min,
+                warmup=warmup_requested,
             )
         if done % milestone_every == 0 and done != steps:
+            if last_eval != done:
+                val_loss = evaluate()
+                last_eval = done
+                if not math.isfinite(val_loss):
+                    print(f"!! non-finite validation loss at step {done}. Stopping.")
+                    sys.exit(1)
             mile_dir = out_dir / "milestones"
             mile_dir.mkdir(parents=True, exist_ok=True)
             save_checkpoint(
                 mile_dir / f"{stem}.at{done}.pt", model, cfg,
                 kind="base", step=done, total_steps=steps, val_loss=val_loss,
+                bits_per_byte=bits_per_byte(val_loss),
                 phase_start=phase_start, kd=kd, seed=seed,
             )
 

@@ -77,3 +77,20 @@ def test_resolve_checkpoint_falls_back_to_legacy_names(tmp_path):
     path.parent.mkdir(parents=True)
     path.write_bytes(b"x")
     assert resolve_checkpoint(root=lineage / "40M").name == "mini-llm-base-40M-500steps.pt"
+
+
+def test_resolve_checkpoint_ignores_milestones(tmp_path):
+    lineage = tmp_path / "digit32k"
+    base = lineage / "150M" / "petal-1-150M-base-500steps.pt"
+    milestone = lineage / "150M" / "milestones" / "petal-1-150M-base-500steps.at100.pt"
+    milestone.parent.mkdir(parents=True, exist_ok=True)
+    base.write_bytes(b"x")
+    milestone.write_bytes(b"x")
+    assert resolve_checkpoint(root=lineage).name == "petal-1-150M-base-500steps.pt"
+
+
+def test_resolve_checkpoint_rejects_missing_explicit_path(tmp_path):
+    import pytest
+
+    with pytest.raises(SystemExit):
+        resolve_checkpoint(str(tmp_path / "missing.pt"))

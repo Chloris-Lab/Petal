@@ -37,6 +37,12 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
              batch=None, accum=None, device="auto", ai_share=AI_MAX_SHARE, seed=DATA_SEED):
     validate_share("--replay", replay)
     validate_share("--ai-share", ai_share)
+    if steps <= 0:
+        sys.exit("steps must be positive")
+    if lr_max < 0 or lr_min < 0:
+        sys.exit("learning rates must be non-negative")
+    if warmup < 0:
+        sys.exit("--warmup must be non-negative")
     seed_all(seed)
     dev = resolve_device(device)
     base = resolve_checkpoint(init, root=MODELS_DIR / "digit32k")
@@ -101,6 +107,10 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
     db, da = default_batch(dev, tag, cfg.ctx)
     batch = db if batch is None else batch
     accum = da if accum is None else accum
+    if batch <= 0:
+        sys.exit("--batch must be positive")
+    if accum <= 0:
+        sys.exit("--accum must be positive")
     warmup = min(warmup, max(1, steps // 20))
     print(f"device: {dev} | seed: {seed} | {n_params / 1e6:.1f}M params")
     print(f"batch {batch}x{accum} | {batch * accum * cfg.ctx} tokens/step | {steps} steps of format {1 - replay:.0%}")
@@ -185,7 +195,7 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
         total = step_loss.item()
         if not math.isfinite(total) or not math.isfinite(gnorm.item()):
             print(f"!! non-finite value at step {step}. Stopping.")
-            return
+            sys.exit(1)
         opt.step()
         opt.zero_grad(set_to_none=True)
         if step % 50 == 0:
@@ -195,6 +205,9 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
                 flush=True,
             )
     val_loss = evaluate()
+    if val_loss is not None and not math.isfinite(val_loss):
+        print("!! non-finite validation loss. Stopping.")
+        sys.exit(1)
     if replay_data is not None and total_batches:
         print(
             f"replay: {replay_batches}/{total_batches} microbatches "

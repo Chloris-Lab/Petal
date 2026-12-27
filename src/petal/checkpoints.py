@@ -13,6 +13,7 @@ from petal.model import LLM
 
 STEPS_RE = re.compile(r"-(\d+)steps")
 RELEASE_RE = re.compile(r"^petal-\d+(?:\.\d+)*-\d+M\.pt$")
+MILESTONE_RE = re.compile(r"\.at\d+\.pt$")
 
 
 def sha256_file(path):
@@ -28,12 +29,16 @@ def rank(path):
     return (int(m.group(1)) if m else 0, path.stat().st_mtime)
 
 
+def selectable_checkpoint(path):
+    return not path.name.endswith(".state.pt") and not MILESTONE_RE.search(path.name)
+
+
 def resolve_checkpoint(path=None, pattern=None, root=None):
     if path is None:
         scan = MODELS_DIR if root is None else root
         if pattern is None:
             pattern = base_pattern()
-        files = [f for f in scan.rglob(pattern) if not f.name.endswith(".state.pt")]
+        files = [f for f in scan.rglob(pattern) if selectable_checkpoint(f)]
         if pattern == assistant_pattern():
             files = [f for f in files if RELEASE_RE.match(f.name)]
         if not files and pattern in (base_pattern(), assistant_pattern()):
@@ -41,12 +46,17 @@ def resolve_checkpoint(path=None, pattern=None, root=None):
                 "mini-llm-base-*.pt" if pattern == base_pattern()
                 else "mini-llm-assistant-*.pt"
             )
-            files = [f for f in scan.rglob(legacy) if not f.name.endswith(".state.pt")]
+            files = [f for f in scan.rglob(legacy) if selectable_checkpoint(f)]
         if not files:
             sys.exit(f"No {pattern} file under {scan}")
         return max(files, key=rank)
     p = Path(path)
-    return p if p.exists() else MODELS_DIR / path
+    if p.is_file():
+        return p
+    candidate = MODELS_DIR / path
+    if candidate.is_file():
+        return candidate
+    sys.exit(f"Checkpoint not found: {path}")
 
 
 def read_checkpoint(path, dev):

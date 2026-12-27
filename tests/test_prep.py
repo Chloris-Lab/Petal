@@ -72,8 +72,19 @@ def test_stale_prep_detects_each_signature(tmp_path):
     assert prep.stale_prep(meta) is True
     meta.write_text(json.dumps({"vocab": 32768, "skipped_contaminated_docs": 0}))
     assert prep.stale_prep(meta) is False
+    meta.write_text(json.dumps({"vocab": 32768, "skipped_contaminated_docs": 0, "decontaminated": False}))
+    assert prep.stale_prep(meta) is True
     meta.write_text("not json")
     assert prep.stale_prep(meta) is True
+
+
+def test_prep_rejects_invalid_vocab_and_budget():
+    with pytest.raises(SystemExit):
+        prep.prep(1, vocab=70000)
+    with pytest.raises(SystemExit):
+        prep.prep(0, vocab=16384)
+    with pytest.raises(SystemExit):
+        prep.prep(1, vocab=16384, tokenizer_docs=0)
 
 
 def test_tokenizer_reuse_guard_refuses_stale_artifacts(tmp_path):

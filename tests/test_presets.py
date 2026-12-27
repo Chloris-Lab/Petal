@@ -79,6 +79,14 @@ def test_data_vocab_guard(tmp_path):
         check_data_matches(meta, cfg, tok, train_len=3, val_len=2)
     check_data_matches(meta, cfg, tok, train_len=99, val_len=2)
 
+    meta.write_text(
+        json.dumps(
+            {"vocab": 32768, "tokenizer_sha256": h, "train_tokens": 99, "val_tokens": 2, "complete": False}
+        )
+    )
+    with pytest.raises(SystemExit):
+        check_data_matches(meta, cfg, tok, train_len=99, val_len=2)
+
     train = tmp_path / "train.bin"
     val = tmp_path / "val.bin"
     np.asarray([1, 2, 3], dtype=np.uint16).tofile(train)
