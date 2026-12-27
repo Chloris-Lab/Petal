@@ -103,7 +103,10 @@ def check_untrained(lm, device, limit=300, margin=0.05):
         tolerance = 3 * math.sqrt(chance * (1 - chance) / n) + margin
         good = abs(acc - chance) <= tolerance
         ok &= good
-        lines.append(f"{task}: {acc:.3f} vs chance {chance:.2f} (allowed +-{tolerance:.3f}, n={n}) {'ok' if good else 'TOO FAR'}")
+        lines.append(
+            f"{task}: {acc:.3f} vs chance {chance:.2f} "
+            f"(allowed +-{tolerance:.3f}, n={n}) {'ok' if good else 'TOO FAR'}"
+        )
     return ok, "; ".join(lines)
 
 

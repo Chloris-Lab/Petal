@@ -4,6 +4,15 @@ from pathlib import Path
 
 from petal.eval import PROTOCOL_VERSION
 from petal.eval.registry import REPORTS_DIR, RESULTS_DIR, SUITES_DIR, is_pinned, load_registry, load_suite
+from petal.eval.plots import (
+    FALLBACK_COLORS,
+    MODEL_COLORS,
+    human_number,
+    legend_entries,
+    model_colors,
+    plot_scores,
+    short_name,
+)
 
 
 def suite_signature(suite):
@@ -51,7 +60,11 @@ def latest_runs(results_dir=RESULTS_DIR, suite=None, protocol=PROTOCOL_VERSION, 
             continue
         key = (run.parents[1].name, run.parents[0].name)
         model = registry.get(key[0]) if registry else None
-        provisional = run_provisional(meta, model) if model else bool(meta.get("provisional") or meta.get("allow_unpinned"))
+        provisional = (
+            run_provisional(meta, model)
+            if model
+            else bool(meta.get("provisional") or meta.get("allow_unpinned"))
+        )
         entry = best.setdefault(key, {"pinned": None, "provisional": None})
         entry["provisional" if provisional else "pinned"] = run
     return {key: entry["pinned"] or entry["provisional"] for key, entry in best.items()}
@@ -126,7 +139,10 @@ def consistency_warnings(rows):
     if any(eval_state(r["meta"]).get("dirty") is not False for r in rows):
         warnings.append("Some runs come from a modified or untracked working tree.")
     if any(run_provisional(r["meta"], r.get("model")) for r in rows):
-        warnings.append("Some runs evaluated a local checkpoint without a sha256 pin in models.yaml (provisional numbers).")
+        warnings.append(
+            "Some runs evaluated a local checkpoint without a sha256 pin in models.yaml "
+            "(provisional numbers)."
+        )
     if any(r["meta"]["suite"]["limit"] for r in rows):
         warnings.append("Some runs use only the first examples of each benchmark (limit set).")
     return warnings
@@ -139,7 +155,9 @@ def format_cell(value, stderr):
 
 
 def markdown_table(suite, rows):
-    header = ["Model", "Run date", "Non-embedding params", "Tokens seen"] + [f"{t.name} ({t.primary})" for t in suite.tasks]
+    header = ["Model", "Run date", "Non-embedding params", "Tokens seen"] + [
+        f"{t.name} ({t.primary})" for t in suite.tasks
+    ]
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for r in rows:
         m = r["model"]
@@ -212,140 +230,6 @@ def paired_table(suite, rows, base_row):
     if not any_cell:
         return None
     return "\n".join(lines)
-
-
-MODEL_COLORS = {
-    "petal-1-150M": "#ffd21d",
-    "petal-1-150M-base": "#ffe066",
-    "petal-1-150M-local": "#fff3a0",
-    "mini-llm-150M-base": "#d19c00",
-    "gpt2-small": "#34d399",
-    "SmolLM2-135M": "#fb923c",
-    "pythia-160m-step143000": "#1d4ed8",
-    "pythia-70m-step143000": "#60a5fa",
-}
-FALLBACK_COLORS = ["#f472b6", "#22d3ee", "#fb7185", "#4ade80", "#e879f9"]
-
-
-def model_colors(rows):
-    colors = {}
-    fallback = 0
-    for r in rows:
-        name = r["model"].name
-        if name in colors:
-            continue
-        colors[name] = MODEL_COLORS.get(name) or FALLBACK_COLORS[fallback % len(FALLBACK_COLORS)]
-        if name not in MODEL_COLORS:
-            fallback += 1
-    return colors
-
-
-def legend_entries(rows, colors):
-    entries = []
-    for r in rows:
-        name = r["model"].name
-        if name not in [entry[0] for entry in entries]:
-            entries.append((name, colors[name]))
-    return entries
-
-
-def short_name(name):
-    return name.replace("-step143000", "")
-
-
-def plot_scores(suite, rows, x_attr, xlabel, out_path):
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    tasks = [t for t in suite.tasks if any(r["scores"][t.name][0] is not None for r in rows)]
-    if not tasks:
-        return None
-    plt.rcParams.update(
-        {
-            "figure.facecolor": "#060709",
-            "axes.facecolor": "#101218",
-            "axes.edgecolor": "#1f242e",
-            "axes.labelcolor": "#f5f3ec",
-            "text.color": "#f5f3ec",
-            "xtick.color": "#9a968c",
-            "ytick.color": "#9a968c",
-            "grid.color": "#1c1f26",
-        }
-    )
-    colors = model_colors(rows)
-    cols = min(3, len(tasks))
-    nrows = -(-len(tasks) // cols)
-    fig, axes = plt.subplots(nrows, cols, figsize=(5.4 * cols, 4 * nrows), squeeze=False)
-    for ax, task in zip(axes.flat, tasks):
-        ax.set_xscale("log")
-        points = []
-        known = []
-        for r in rows:
-            score = r["scores"][task.name]
-            if score[0] is None:
-                continue
-            x = getattr(r["model"], x_attr)
-            points.append((r["model"], x, score))
-            if x is not None and x > 0:
-                known.append(x)
-        has_unknown = any(x is None or x <= 0 for _, x, _ in points)
-        x_unknown = max(known) * 1.6 if known else 1.0
-        for index, (model, x, score) in enumerate(points):
-            px = x_unknown if x is None or x <= 0 else x
-            color = colors[model.name]
-            ax.errorbar(
-                px,
-                score[0],
-                yerr=score[1] or 0,
-                marker="s" if x is None or x <= 0 else "o",
-                color=color,
-                capsize=3,
-                linestyle="none",
-                markersize=6,
-            )
-        if known:
-            left = min(known) * 0.6
-            right = x_unknown * 1.6 if has_unknown else max(known) * 1.5
-            ticks = []
-            decade = 10 ** math.floor(math.log10(left))
-            while decade <= right:
-                if not has_unknown or decade < x_unknown / 1.8:
-                    ticks.append(decade)
-                decade *= 10
-            if has_unknown:
-                ticks.append(x_unknown)
-        else:
-            left, right = x_unknown * 0.8, x_unknown * 1.2
-            ticks = [x_unknown]
-        ax.set_xlim(left, right)
-        ax.set_xticks(ticks)
-        ax.set_xticklabels(["unknown" if has_unknown and t == x_unknown else human_number(t) for t in ticks], fontsize=8)
-        if task.chance is not None:
-            ax.axhline(task.chance, linestyle="--", color="#d19c00", linewidth=1)
-        ax.set_title(f"{task.name} ({task.primary})", fontsize=10)
-        ax.set_xlabel(xlabel)
-        ax.grid(alpha=0.5)
-    for ax in list(axes.flat)[len(tasks) :]:
-        ax.axis("off")
-    from matplotlib.lines import Line2D
-
-    entries = legend_entries(rows, colors)
-    handles = [Line2D([0], [0], marker="o", linestyle="none", color=color, label=short_name(name)) for name, color in entries]
-    fig.legend(handles=handles, loc="lower center", ncol=min(4, len(handles)), frameon=False, fontsize=9)
-    fig.tight_layout(rect=(0, 0.1, 1, 1))
-    fig.savefig(out_path, dpi=130, facecolor="#060709")
-    plt.close(fig)
-    return out_path
-
-
-def human_number(n):
-    n = float(n)
-    for suffix, div in (("B", 1e9), ("M", 1e6), ("k", 1e3)):
-        if abs(n) >= div * 0.9:
-            return f"{n / div:.4g}{suffix}"
-    return f"{n:.4g}"
 
 
 BASE_FORMAT_NOTE = "The assistant is evaluated in base format, not a verdict of chat quality."

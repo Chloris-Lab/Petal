@@ -95,7 +95,11 @@ def main():
     p.add_argument("--limit", type=int)
     p.add_argument("--allow-unpinned", action="store_true")
     p.add_argument("--require-clean", action="store_true")
-    p.add_argument("--no-report", action="store_true", help="Skip rebuilding the markdown report and PNG plots after the run.")
+    p.add_argument(
+        "--no-report",
+        action="store_true",
+        help="Skip rebuilding the markdown report and PNG plots after the run.",
+    )
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("check")

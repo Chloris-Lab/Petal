@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+from petal.hashing import sha256_file
+
 ROOT = Path(__file__).resolve().parents[3]
 REGISTRY_PATH = ROOT / "models.yaml"
 LOCAL_PATH = ROOT / "local.yaml"
@@ -139,14 +141,6 @@ def models_dir():
         if "models_dir" in local:
             return Path(local["models_dir"]).expanduser()
     return ROOT / "models"
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def native_paths(model, base=None):

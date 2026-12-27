@@ -58,8 +58,12 @@ class ScoringLM(TemplateLM):
             inputs, conts = [], []
             for i in idx:
                 _, context_enc, continuation_enc = requests[i]
-                assert len(context_enc) > 0 and len(continuation_enc) > 0
-                assert len(continuation_enc) <= self.max_length
+                if len(context_enc) == 0 or len(continuation_enc) == 0:
+                    raise ValueError("context and continuation must both be non-empty")
+                if len(continuation_enc) > self.max_length:
+                    raise ValueError(
+                        f"continuation length {len(continuation_enc)} exceeds max_length {self.max_length}"
+                    )
                 inputs.append((context_enc + continuation_enc)[-(self.max_length + 1) :][:-1])
                 conts.append(continuation_enc)
             logits = self.logits_fn(inputs, [len(c) for c in conts])

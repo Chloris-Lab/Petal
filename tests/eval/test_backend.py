@@ -72,6 +72,13 @@ def test_loglikelihood_matches_hand_computation(lm, tokenizer):
         assert logprob == pytest.approx(-len(cont_enc) * math.log(vocab))
 
 
+def test_loglikelihood_rejects_empty_or_too_long_requests(lm):
+    with pytest.raises(ValueError):
+        lm._loglikelihood_tokens([(None, [1], [])], disable_tqdm=True)
+    with pytest.raises(ValueError):
+        lm._loglikelihood_tokens([(None, [1], [2] * 65)], disable_tqdm=True)
+
+
 def test_log_softmax_is_normalized():
     x = np.array([[1.0, 2.0, 3.0], [-1000.0, 0.0, 1000.0]])
     logp = log_softmax(x)
