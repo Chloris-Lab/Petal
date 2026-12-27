@@ -1,4 +1,6 @@
+import json
 import math
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,6 +11,20 @@ from petal.eval.backend import ScoringLM, log_softmax
 
 def request(*args):
     return SimpleNamespace(args=args)
+
+
+def run_meta(name, suite, protocol=None, **extra):
+    from petal.eval import PROTOCOL_VERSION
+
+    return {
+        "protocol": PROTOCOL_VERSION if protocol is None else protocol,
+        "model": {"name": name},
+        "suite": asdict(suite),
+        "device": "cpu",
+        "lm_eval": "0.4.13",
+        "petal_eval": {"commit": "abc", "dirty": False},
+        **extra,
+    }
 
 
 PAIRS = [
@@ -102,13 +118,7 @@ def test_registry_loads_expected_models():
     assert smol.params == 134_515_008
     assert smol.non_embedding_params == 134_515_008 - 49_152 * 576
     assert smol.max_length is None
-    gemma = registry["gemma-3-270m"]
-    assert gemma.kind == "hf"
-    assert gemma.pretrained == "google/gemma-3-270m"
-    assert gemma.revision == "9b0cfec892e2bc2afd938c98eabe4e4a7b1e0ca1"
-    assert gemma.params == 268_098_176
-    assert gemma.non_embedding_params == 100_326_016
-    assert gemma.max_length == 8192
+    assert "gemma-3-270m" not in registry
     gpt2 = registry["gpt2-small"]
     assert gpt2.kind == "hf"
     assert gpt2.pretrained == "openai-community/gpt2"
@@ -126,6 +136,8 @@ def test_registry_loads_expected_models():
             assert m.sha256, f"{m.name} has no checkpoint fingerprint"
     petal = registry["petal-1-150M"]
     assert petal.public is True
+    assert petal.base is False
+    assert registry["petal-1-150M-base"].base is True
     assert petal.params == 152_596_224
     assert petal.non_embedding_params == 127_430_400
     assert petal.tokenizer == "digit32k/tok.json"
@@ -243,16 +255,11 @@ def test_save_run_collect_and_report(tmp_path):
             t.name: {f"{t.primary},none": 0.5, f"{t.primary}_stderr,none": 0.01} for t in suite.tasks
         },
         "n-samples": {},
-        "samples": {t.name: [] for t in suite.tasks},
+        "samples": {
+            t.name: [{"doc_id": 0, "doc_hash": "h0", "filter": "none", t.primary: 1.0}] for t in suite.tasks
+        },
     }
-    meta = {
-        "protocol": 1,
-        "model": {"name": "fake"},
-        "suite": {"num_fewshot": 0, "limit": 50},
-        "device": "cpu",
-        "lm_eval": "0.4.13",
-        "mini_eval": {"commit": "abc", "dirty": False},
-    }
+    meta = run_meta("fake", suite, limit=50)
     run_dir = tmp_path / "fake" / "smoke" / "20240101-000000"
     save_run(run_dir, dict(results), dict(meta))
     rows = collect(suite, {"fake": model}, results_dir=tmp_path)
@@ -263,6 +270,12 @@ def test_save_run_collect_and_report(tmp_path):
     assert any("limit" in w for w in warnings), warnings
     got = json.loads((run_dir / "results.json").read_text())
     assert "arc_easy" in got["results"]
+    vectors = json.loads((run_dir / "vectors.json").read_text())
+    assert vectors["tasks"]["arc_easy"]["items"][0]["value"] == 1.0
+    saved_meta = json.loads((run_dir / "meta.json").read_text())
+    assert saved_meta["artifacts"]["results_sha256"]
+    assert saved_meta["artifacts"]["vectors_sha256"]
+    assert saved_meta["artifacts"]["samples_sha256"]["arc_easy"]
 
 
 def test_consistency_warnings_accepts_legacy_meta_key():
@@ -312,6 +325,7 @@ def test_build_report_always_writes_markdown_and_plots(tmp_path):
             family="petal-1",
             group="mini",
             public=True,
+            base=True,
             params=300,
             non_embedding_params=240,
             tokens_seen=3000,
@@ -328,14 +342,7 @@ def test_build_report_always_writes_markdown_and_plots(tmp_path):
             "n-samples": {},
             "samples": {t.name: [] for t in suite.tasks},
         }
-        meta = {
-            "protocol": 1,
-            "model": {"name": name},
-            "suite": {"num_fewshot": 0, "limit": None},
-            "device": "cpu",
-            "lm_eval": "0.4.13",
-            "mini_eval": {"commit": "abc", "dirty": False},
-        }
+        meta = run_meta(name, suite)
         save_run(tmp_path / "results" / name / "smoke" / f"20240101-00000{i}", dict(results), dict(meta))
     out = build_report(
         "smoke", results_dir=tmp_path / "results", reports_dir=tmp_path / "reports", registry=models
@@ -356,3 +363,147 @@ def test_build_report_always_writes_markdown_and_plots(tmp_path):
             assert (note in content) == (variant == "with_base")
     assert not (tmp_path / "reports" / "smoke_private.html").exists()
     assert not (tmp_path / "reports" / "history").exists()
+
+
+def test_latest_runs_filters_protocol_suite_and_prefers_pinned(tmp_path):
+    from petal.eval.registry import Model, load_suite
+    from petal.eval.report import collect
+    from petal.eval.runner import save_run
+
+    suite = load_suite("smoke")
+    pinned = Model(
+        name="model-x",
+        kind="native",
+        family="f",
+        params=10,
+        non_embedding_params=8,
+        tokens_seen=100,
+        checkpoint="m.pt",
+        sha256="pinned",
+        tokenizer_sha256="tok",
+    )
+    unpinned = Model(
+        name="model-local",
+        kind="native",
+        family="f",
+        params=10,
+        non_embedding_params=8,
+        tokens_seen=100,
+        checkpoint="m.pt",
+    )
+
+    def write(model, when, score, protocol=None, provisional=False, suite_obj=None):
+        suite_obj = suite_obj or suite
+        results = {
+            "results": {
+                t.name: {f"{t.primary},none": score, f"{t.primary}_stderr,none": 0.01}
+                for t in suite.tasks
+            },
+            "n-samples": {},
+            "samples": {t.name: [] for t in suite.tasks},
+        }
+        meta = run_meta(model.name, suite_obj, protocol=protocol, provisional=provisional, date=when)
+        save_run(tmp_path / model.name / "smoke" / when, dict(results), meta)
+
+    write(pinned, "20240101-000000", 0.10, provisional=False)
+    write(pinned, "20240102-000000", 0.20, provisional=True)
+    write(pinned, "20240103-000000", 0.90, protocol=2)
+    changed = load_suite("smoke")
+    changed.tasks[0].primary = "acc"
+    write(pinned, "20240104-000000", 0.80, suite_obj=changed)
+    write(unpinned, "20240105-000000", 0.30, provisional=True)
+
+    rows = collect(suite, {pinned.name: pinned, unpinned.name: unpinned}, results_dir=tmp_path)
+    by_name = {r["model"].name: r for r in rows}
+    assert by_name["model-x"]["date"].startswith("20240101")
+    assert by_name["model-x"]["scores"]["arc_easy"][0] == 0.10
+    assert by_name["model-local"]["date"].startswith("20240105")
+
+
+def test_provisional_depends_on_the_pin_not_the_flag():
+    from petal.eval.registry import Model
+    from petal.eval.report import run_provisional
+
+    pinned = Model(
+        name="pinned",
+        kind="native",
+        family="f",
+        params=1,
+        non_embedding_params=1,
+        tokens_seen=1,
+        checkpoint="m.pt",
+        sha256="a",
+        tokenizer_sha256="b",
+    )
+    local = Model(
+        name="local",
+        kind="native",
+        family="f",
+        params=1,
+        non_embedding_params=1,
+        tokens_seen=1,
+        checkpoint="m.pt",
+    )
+    assert run_provisional({"allow_unpinned": True}, pinned) is False
+    assert run_provisional({"allow_unpinned": True}, local) is True
+    assert run_provisional({"provisional": True}, pinned) is True
+
+
+def test_paired_differences_are_reported_from_stored_vectors(tmp_path):
+    from petal.eval.registry import Model, load_suite
+    from petal.eval.report import build_report
+    from petal.eval.runner import save_run
+
+    models = {
+        "anchor-base": Model(
+            name="anchor-base",
+            kind="native",
+            family="f",
+            params=10,
+            non_embedding_params=8,
+            tokens_seen=100,
+            checkpoint="m.pt",
+            base=True,
+        ),
+        "assistant": Model(
+            name="assistant",
+            kind="native",
+            family="f",
+            params=10,
+            non_embedding_params=8,
+            tokens_seen=100,
+            checkpoint="m.pt",
+        ),
+    }
+    suite = load_suite("smoke")
+    base_values = [1.0, 0.0, 1.0, 1.0]
+    new_values = [1.0, 1.0, 1.0, 1.0]
+    for i, (name, values) in enumerate([("anchor-base", base_values), ("assistant", new_values)]):
+        results = {
+            "results": {
+                t.name: {f"{t.primary},none": 0.5, f"{t.primary}_stderr,none": 0.01}
+                for t in suite.tasks
+            },
+            "n-samples": {},
+            "samples": {
+                **{t.name: [] for t in suite.tasks},
+                "arc_easy": [
+                    {"doc_id": j, "doc_hash": f"h{j}", "filter": "none", "acc_norm": value}
+                    for j, value in enumerate(values)
+                ],
+            },
+        }
+        meta = run_meta(name, suite)
+        save_run(tmp_path / "results" / name / "smoke" / f"20240101-00000{i}", dict(results), meta)
+    saved = tmp_path / "results" / "assistant" / "smoke" / "20240101-000001"
+    vectors = json.loads((saved / "vectors.json").read_text())
+    assert len(vectors["tasks"]["arc_easy"]["items"]) == 4
+    build_report(
+        "smoke", results_dir=tmp_path / "results", reports_dir=tmp_path / "reports", registry=models
+    )
+    with_base = (tmp_path / "reports" / "private" / "with_base" / "smoke_private.md").read_text()
+    without_base = (tmp_path / "reports" / "private" / "without_base" / "smoke_private.md").read_text()
+    assert "## Paired differences" in with_base
+    assert "assistant" in with_base and "+0.250 ± 0.250" in with_base
+    assert "## Paired differences" not in without_base
+    assert "anchor-base" not in without_base

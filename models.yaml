@@ -31,17 +31,6 @@ models:
     non_embedding_params: 106203456
     tokens_seen: 2000000000000
 
-  - name: gemma-3-270m
-    kind: hf
-    group: references
-    family: gemma-3-270m
-    pretrained: google/gemma-3-270m
-    revision: 9b0cfec892e2bc2afd938c98eabe4e4a7b1e0ca1
-    params: 268098176
-    non_embedding_params: 100326016
-    tokens_seen: 6000000000000
-    max_length: 8192
-
   - name: gpt2-small
     kind: hf
     group: references
@@ -74,6 +63,7 @@ models:
     kind: native
     group: mini
     public: true
+    base: true
     family: petal-1
     checkpoint: digit32k/150M/petal-1-150M-base-53375steps.pt
     tokenizer: digit32k/tok.json

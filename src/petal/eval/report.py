@@ -1,15 +1,52 @@
 import json
 import math
+from pathlib import Path
 
-from petal.eval.registry import REPORTS_DIR, RESULTS_DIR, SUITES_DIR, load_registry, load_suite
+from petal.eval import PROTOCOL_VERSION
+from petal.eval.registry import REPORTS_DIR, RESULTS_DIR, SUITES_DIR, is_pinned, load_registry, load_suite
 
 
-def latest_runs(results_dir=RESULTS_DIR):
-    runs = {}
-    for meta_path in sorted(results_dir.glob("*/*/*/meta.json")):
+def suite_signature(suite):
+    if isinstance(suite, dict):
+        tasks = suite.get("tasks") or []
+        return (
+            suite.get("name"),
+            suite.get("num_fewshot"),
+            tuple((t.get("name"), t.get("primary"), t.get("chance")) for t in tasks),
+        )
+    return (
+        suite.name,
+        suite.num_fewshot,
+        tuple((t.name, t.primary, t.chance) for t in suite.tasks),
+    )
+
+
+def run_provisional(meta, model):
+    if "provisional" in meta:
+        return bool(meta["provisional"])
+    if model is None:
+        return bool(meta.get("allow_unpinned"))
+    return not is_pinned(model)
+
+
+def latest_runs(results_dir=RESULTS_DIR, suite=None, protocol=PROTOCOL_VERSION, registry=None):
+    best = {}
+    for meta_path in sorted(Path(results_dir).glob("*/*/*/meta.json")):
         run = meta_path.parent
-        runs[(run.parents[1].name, run.parents[0].name)] = run
-    return runs
+        try:
+            meta = json.loads(meta_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if protocol is not None and meta.get("protocol") != protocol:
+            continue
+        if suite is not None and suite_signature(meta.get("suite") or {}) != suite_signature(suite):
+            continue
+        key = (run.parents[1].name, run.parents[0].name)
+        model = registry.get(key[0]) if registry else None
+        provisional = run_provisional(meta, model) if model else bool(meta.get("provisional") or meta.get("allow_unpinned"))
+        entry = best.setdefault(key, {"pinned": None, "provisional": None})
+        entry["provisional" if provisional else "pinned"] = run
+    return {key: entry["pinned"] or entry["provisional"] for key, entry in best.items()}
 
 
 def number(value):
@@ -24,9 +61,20 @@ def metric(results, task, name):
     return number(entry.get(f"{name},none")), number(entry.get(f"{name}_stderr,none"))
 
 
+def load_vectors(run):
+    path = Path(run) / "vectors.json"
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text()).get("tasks", {})
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 def collect(suite, registry, results_dir=RESULTS_DIR):
     rows = []
-    for (model_name, suite_name), run in latest_runs(results_dir).items():
+    runs = latest_runs(results_dir, suite=suite, registry=registry)
+    for (model_name, suite_name), run in runs.items():
         if suite_name != suite.name or model_name not in registry:
             continue
         results = json.loads((run / "results.json").read_text())
@@ -37,13 +85,22 @@ def collect(suite, registry, results_dir=RESULTS_DIR):
                 "model": model,
                 "meta": meta,
                 "run": run.name,
+                "path": run,
                 "date": (meta.get("date") or "").replace("T", " "),
                 "scores": {t.name: metric(results, t.name, t.primary) for t in suite.tasks},
+                "vectors": load_vectors(run),
             }
         )
     order = list(registry)
     rows.sort(key=lambda r: order.index(r["model"].name))
     return rows
+
+
+def eval_state(meta):
+    for key in ("petal_eval", "mini_eval", "mini_llm_eval"):
+        if isinstance(meta.get(key), dict):
+            return meta[key]
+    return {}
 
 
 def consistency_warnings(rows):
@@ -58,9 +115,9 @@ def consistency_warnings(rows):
         values = sorted({str(getter(r["meta"])) for r in rows})
         if len(values) > 1:
             warnings.append(f"Runs use different values of **{label}**: {', '.join(values)}.")
-    if any(r["meta"].get("mini_eval", r["meta"].get("mini_llm_eval", {})).get("dirty") is not False for r in rows):
+    if any(eval_state(r["meta"]).get("dirty") is not False for r in rows):
         warnings.append("Some runs come from a modified or untracked working tree.")
-    if any(r["meta"].get("allow_unpinned") for r in rows):
+    if any(run_provisional(r["meta"], r.get("model")) for r in rows):
         warnings.append("Some runs evaluated a local checkpoint without a sha256 pin in models.yaml (provisional numbers).")
     if any(r["meta"]["suite"]["limit"] for r in rows):
         warnings.append("Some runs use only the first examples of each benchmark (limit set).")
@@ -91,6 +148,64 @@ def markdown_table(suite, rows):
     return "\n".join(lines)
 
 
+def paired_stats(a, b, task_name):
+    va = (a.get("vectors") or {}).get(task_name)
+    vb = (b.get("vectors") or {}).get(task_name)
+    if not va or not vb:
+        return None
+    items_a = {
+        item["key"]: (float(item["value"]), float(item.get("weight", 1.0)))
+        for item in va.get("items", [])
+    }
+    items_b = {
+        item["key"]: (float(item["value"]), float(item.get("weight", 1.0)))
+        for item in vb.get("items", [])
+    }
+    shared = [key for key in items_a if key in items_b]
+    if len(shared) < 2:
+        return None
+    diffs = [items_a[key][0] - items_b[key][0] for key in shared]
+    weights = [items_a[key][1] for key in shared]
+    total = sum(weights)
+    if total <= 0:
+        return None
+    mean = sum(w * d for w, d in zip(weights, diffs)) / total
+    n = len(diffs)
+    variance = sum(w * (d - mean) ** 2 for w, d in zip(weights, diffs)) / total
+    if n > 1:
+        variance *= n / (n - 1)
+    squares = sum(w * w for w in weights)
+    effective = (total * total / squares) if squares else n
+    stderr = math.sqrt(max(variance, 0.0) / max(effective, 1.0))
+    return mean, stderr, n
+
+
+def format_paired(stats):
+    if stats is None:
+        return ""
+    diff, se, _ = stats
+    return f"{diff:+.3f} ± {se:.3f}"
+
+
+def paired_table(suite, rows, base_row):
+    others = [r for r in rows if r is not base_row]
+    if not others:
+        return None
+    header = ["Model"] + [f"{t.name} ({t.primary})" for t in suite.tasks]
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    any_cell = False
+    for r in others:
+        cells = [r["model"].name]
+        for t in suite.tasks:
+            stats = paired_stats(r, base_row, t.name)
+            any_cell = any_cell or stats is not None
+            cells.append(format_paired(stats))
+        lines.append("| " + " | ".join(cells) + " |")
+    if not any_cell:
+        return None
+    return "\n".join(lines)
+
+
 MODEL_COLORS = {
     "petal-1-150M": "#ffd21d",
     "petal-1-150M-base": "#ffe066",
@@ -100,7 +215,6 @@ MODEL_COLORS = {
     "SmolLM2-135M": "#fb923c",
     "pythia-160m-step143000": "#1d4ed8",
     "pythia-70m-step143000": "#60a5fa",
-    "gemma-3-270m": "#a78bfa",
 }
 FALLBACK_COLORS = ["#f472b6", "#22d3ee", "#fb7185", "#4ade80", "#e879f9"]
 
@@ -222,7 +336,7 @@ def human_number(n):
             return f"{n / div:.4g}{suffix}"
     return f"{n:.4g}"
 
-BASE_MODEL_NAME = "petal-1-150M-base"
+
 BASE_FORMAT_NOTE = "The assistant is evaluated in base format, not a verdict of chat quality."
 
 
@@ -248,6 +362,19 @@ def write_report(suite, rows, reports_dir, stem, with_base=False):
     if warnings:
         parts += ["> **Warnings**", ">"] + [f"> - {w}" for w in warnings] + [""]
     parts += [markdown_table(suite, rows), ""]
+    base_row = next((r for r in rows if r["model"].base), None)
+    if with_base and base_row is not None:
+        table = paired_table(suite, rows, base_row)
+        if table:
+            parts += [
+                "## Paired differences",
+                "",
+                f"Model minus {base_row['model'].name} on the same test items, with the paired standard error. "
+                "Runs without stored per-item vectors are left blank.",
+                "",
+                table,
+                "",
+            ]
     if tokens_png:
         parts += ["## Score against tokens seen", "", f"![]({tokens_png.name})", ""]
     if params_png:
@@ -272,7 +399,7 @@ def build_report(suite_name, results_dir=RESULTS_DIR, reports_dir=REPORTS_DIR, r
     for suffix, view_rows in views:
         for variant in ("with_base", "without_base"):
             rows = (
-                [r for r in view_rows if r["model"].name != BASE_MODEL_NAME]
+                [r for r in view_rows if not r["model"].base]
                 if variant == "without_base"
                 else view_rows
             )
@@ -280,6 +407,6 @@ def build_report(suite_name, results_dir=RESULTS_DIR, reports_dir=REPORTS_DIR, r
                 continue
             target = reports_dir / suffix / variant
             target.mkdir(parents=True, exist_ok=True)
-            has_base = any(r["model"].name == BASE_MODEL_NAME for r in rows)
+            has_base = any(r["model"].base for r in rows)
             written.append(write_report(suite, rows, target, f"{suite.name}_{suffix}", with_base=has_base))
     return written[0] if written else None

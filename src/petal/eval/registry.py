@@ -32,6 +32,7 @@ class Model:
     tokenizer_sha256: str | None = None
     group: str | None = None
     public: bool = False
+    base: bool = False
 
 
 @dataclass
@@ -49,6 +50,10 @@ class Suite:
     limit: int | None
     batch_size: int
     tasks: list
+
+
+def is_pinned(model):
+    return model.kind != "native" or bool(model.sha256 and model.tokenizer_sha256)
 
 
 def load_registry(path=REGISTRY_PATH):

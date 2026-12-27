@@ -2,7 +2,7 @@ import argparse
 import sys
 from dataclasses import replace
 
-from petal.eval.registry import SUITES_DIR, fingerprint, load_registry, load_suite
+from petal.eval.registry import SUITES_DIR, fingerprint, is_pinned, load_registry, load_suite
 
 
 def cmd_list(args):
@@ -32,7 +32,7 @@ def cmd_run(args):
         names = [
             name
             for name, model in registry.items()
-            if args.allow_unpinned or model.kind != "native" or model.sha256
+            if args.allow_unpinned or is_pinned(model)
         ]
     else:
         names = args.models
