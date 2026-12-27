@@ -12,6 +12,7 @@ def suite_signature(suite):
         base = (
             suite.get("name"),
             suite.get("num_fewshot"),
+            suite.get("limit"),
             tuple((t.get("name"), t.get("primary"), t.get("chance")) for t in tasks),
         )
         if suite.get("kind", "lm") == "chat":
@@ -20,6 +21,7 @@ def suite_signature(suite):
     base = (
         suite.name,
         suite.num_fewshot,
+        suite.limit,
         tuple((t.name, t.primary, t.chance) for t in suite.tasks),
     )
     if getattr(suite, "kind", "lm") == "chat":
@@ -286,18 +288,18 @@ def plot_scores(suite, rows, x_attr, xlabel, out_path):
                 continue
             x = getattr(r["model"], x_attr)
             points.append((r["model"], x, score))
-            if x is not None:
+            if x is not None and x > 0:
                 known.append(x)
-        has_unknown = any(x is None for _, x, _ in points)
+        has_unknown = any(x is None or x <= 0 for _, x, _ in points)
         x_unknown = max(known) * 1.6 if known else 1.0
         for index, (model, x, score) in enumerate(points):
-            px = x_unknown if x is None else x
+            px = x_unknown if x is None or x <= 0 else x
             color = colors[model.name]
             ax.errorbar(
                 px,
                 score[0],
                 yerr=score[1] or 0,
-                marker="s" if x is None else "o",
+                marker="s" if x is None or x <= 0 else "o",
                 color=color,
                 capsize=3,
                 linestyle="none",
@@ -306,15 +308,18 @@ def plot_scores(suite, rows, x_attr, xlabel, out_path):
         if known:
             left = min(known) * 0.6
             right = x_unknown * 1.6 if has_unknown else max(known) * 1.5
-            ax.set_xlim(left, right)
-        ticks = []
-        decade = 10 ** math.floor(math.log10(left))
-        while decade <= right:
-            if not has_unknown or decade < x_unknown / 1.8:
-                ticks.append(decade)
-            decade *= 10
-        if has_unknown:
-            ticks.append(x_unknown)
+            ticks = []
+            decade = 10 ** math.floor(math.log10(left))
+            while decade <= right:
+                if not has_unknown or decade < x_unknown / 1.8:
+                    ticks.append(decade)
+                decade *= 10
+            if has_unknown:
+                ticks.append(x_unknown)
+        else:
+            left, right = x_unknown * 0.8, x_unknown * 1.2
+            ticks = [x_unknown]
+        ax.set_xlim(left, right)
         ax.set_xticks(ticks)
         ax.set_xticklabels(["unknown" if has_unknown and t == x_unknown else human_number(t) for t in ticks], fontsize=8)
         if task.chance is not None:

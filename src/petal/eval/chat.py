@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import unicodedata
 from datetime import date
@@ -49,7 +50,8 @@ DAY_MONTH_YEAR_RE = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({MONTH_WORD})
 
 
 def normalize_text(text):
-    text = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode()
+    text = str(text).replace("\u2019", "'").replace("\u2018", "'")
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     text = text.lower()
     return re.sub(r"\s+", " ", text).strip()
 
@@ -171,9 +173,16 @@ def validate_item(item, where):
     for key in ("id", "question", "target", "check"):
         if key not in item:
             raise ValueError(f"{where}: missing {key!r}")
+    for key in ("id", "question", "target"):
+        if not isinstance(item[key], str):
+            raise ValueError(f"{where}: {key} must be a string")
+    if "system" in item and item["system"] is not None and not isinstance(item["system"], str):
+        raise ValueError(f"{where}: system must be a string or null")
     history = item.get("history") or []
     if not isinstance(history, list) or any(
-        not isinstance(turn, (list, tuple)) or len(turn) != 2 for turn in history
+        not isinstance(turn, (list, tuple)) or len(turn) != 2
+        or not all(isinstance(part, str) for part in turn)
+        for turn in history
     ):
         raise ValueError(f"{where}: history must be a list of [question, answer] turns")
     check = item["check"]
@@ -181,24 +190,61 @@ def validate_item(item, where):
         raise ValueError(f"{where}: unknown check {check!r}")
     kind = check["kind"]
     if kind == "rules":
-        for pattern in check.get("required", []) + check.get("forbidden", []):
-            re.compile(pattern)
+        for field in ("required", "forbidden"):
+            patterns = check.get(field, [])
+            if not isinstance(patterns, list) or any(not isinstance(p, str) for p in patterns):
+                raise ValueError(f"{where}: {field} must be a list of regex strings")
+            for pattern in patterns:
+                try:
+                    re.compile(pattern)
+                except re.error as exc:
+                    raise ValueError(f"{where}: invalid regex {pattern!r}: {exc}") from None
         if not check.get("required") and not check.get("forbidden"):
             raise ValueError(f"{where}: rules needs required or forbidden patterns")
     elif kind == "contains":
-        if not check.get("accepted"):
+        accepted = check.get("accepted")
+        if not isinstance(accepted, list) or not accepted or any(
+            not isinstance(word, str) for word in accepted
+        ):
             raise ValueError(f"{where}: contains needs accepted strings")
     elif kind == "format":
-        if check.get("spec") not in FORMAT_SPECS:
-            raise ValueError(f"{where}: unknown format spec {check.get('spec')!r}")
-        if check["spec"] in ("bullets", "numbered", "words", "sentences", "code_block"):
-            if int(check.get("count", 1)) < 1:
-                raise ValueError(f"{where}: format count must be positive")
+        spec = check.get("spec")
+        if spec not in FORMAT_SPECS:
+            raise ValueError(f"{where}: unknown format spec {spec!r}")
+        try:
+            count = int(check.get("count", 1))
+        except (TypeError, ValueError):
+            raise ValueError(f"{where}: format count must be a positive integer") from None
+        if count < 1:
+            raise ValueError(f"{where}: format count must be positive")
+        if spec == "sentences":
+            bounds = {}
+            for field in ("min", "max"):
+                if field in check:
+                    try:
+                        bounds[field] = int(check[field])
+                    except (TypeError, ValueError):
+                        raise ValueError(f"{where}: {field} must be a positive integer") from None
+                    if bounds[field] < 1:
+                        raise ValueError(f"{where}: {field} must be positive")
+            if "min" in bounds and "max" in bounds and bounds["min"] > bounds["max"]:
+                raise ValueError(f"{where}: min must be <= max")
     elif kind == "numeric":
-        if not isinstance(check.get("value"), (int, float)) or isinstance(check["value"], bool):
-            raise ValueError(f"{where}: numeric value must be a number")
+        value = check.get("value")
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(float(value))
+        ):
+            raise ValueError(f"{where}: numeric value must be a finite number")
     elif kind == "date":
-        date.fromisoformat(check["value"])
+        value = check.get("value")
+        if not isinstance(value, str):
+            raise ValueError(f"{where}: date value must be an ISO date string")
+        try:
+            date.fromisoformat(value)
+        except ValueError:
+            raise ValueError(f"{where}: date value must be an ISO date string") from None
     return item
 
 

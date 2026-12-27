@@ -137,6 +137,7 @@ def test_date_extraction_handles_common_formats():
 def test_uncertainty_contains_and_rules_metrics():
     uncertain = {"check": {"kind": "uncertainty"}}
     assert score_response(uncertain, "I don't know that.") == 1.0
+    assert score_response(uncertain, "I don\u2019t know that.") == 1.0
     assert score_response(uncertain, "I cannot predict the future.") == 1.0
     assert score_response(uncertain, "The answer is 12.") == 0.0
     contains = {"check": {"kind": "contains", "accepted": ["teal"]}}
@@ -146,6 +147,23 @@ def test_uncertainty_contains_and_rules_metrics():
     assert score_response(rules, "No, I'm Petal.") == 1.0
     assert score_response(rules, "Yes, I'm Petal.") == 0.0
     assert score_response(rules, "No, I'm GPT.") == 0.0
+
+
+def test_validate_item_rejects_malformed_fields():
+    from petal.eval.chat import validate_item
+
+    base = {"id": "x", "question": "Q", "target": "T", "check": {"kind": "contains", "accepted": ["t"]}}
+    validate_item(dict(base), "x:1")
+    with pytest.raises(ValueError):
+        validate_item({**base, "question": 3}, "x:1")
+    with pytest.raises(ValueError):
+        validate_item({**base, "history": [["Q", None]]}, "x:1")
+    with pytest.raises(ValueError):
+        validate_item({**base, "check": {"kind": "contains", "accepted": "t"}}, "x:1")
+    with pytest.raises(ValueError):
+        validate_item({**base, "check": {"kind": "numeric", "value": float("nan")}}, "x:1")
+    with pytest.raises(ValueError):
+        validate_item({**base, "check": {"kind": "date", "value": "not-a-date"}}, "x:1")
 
 
 def test_build_chat_tasks_reads_frozen_files(tmp_path):

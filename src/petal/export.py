@@ -13,8 +13,10 @@ from petal.prompt import DEFAULT_SYSTEM_PROMPT, format_prompt
 
 CHAT_TEMPLATE = (
     "{% for m in messages %}"
-    "{{ 'User: ' + m['content'].strip() + '\\n' if m['role'] == 'user' "
-    "else 'Assistant: ' + m['content'].strip() + '\\n' }}"
+    "{% if m['role'] == 'user' %}{{ 'User: ' + m['content'].strip() + '\\n' }}"
+    "{% elif m['role'] == 'assistant' %}{{ 'Assistant: ' + m['content'].strip() + '\\n' }}"
+    "{% else %}{{ raise_exception('Unsupported role: ' + m['role']) }}"
+    "{% endif %}"
     "{% endfor %}{% if add_generation_prompt %}Assistant:{% endif %}"
 )
 
@@ -29,9 +31,11 @@ def system_chat_template():
         "{% set has_system = messages and messages[0]['role'] == 'system' %}"
         "{% if not has_system %}" + header + "{% endif %}"
         "{% for m in messages %}"
-        "{{ ('System: ' + m['content'].strip() + '\\n') if m['role'] == 'system' "
-        "else ('User: ' + m['content'].strip() + '\\n') if m['role'] == 'user' "
-        "else ('Assistant: ' + m['content'].strip() + '\\n') }}"
+        "{% if m['role'] == 'system' %}{{ 'System: ' + m['content'].strip() + '\\n' }}"
+        "{% elif m['role'] == 'user' %}{{ 'User: ' + m['content'].strip() + '\\n' }}"
+        "{% elif m['role'] == 'assistant' %}{{ 'Assistant: ' + m['content'].strip() + '\\n' }}"
+        "{% else %}{{ raise_exception('Unsupported role: ' + m['role']) }}"
+        "{% endif %}"
         "{% endfor %}"
         "{% if add_generation_prompt %}Assistant:{% endif %}"
     )
@@ -100,7 +104,9 @@ def export(checkpoint=None, out=None, verify=True, base=False):
     tok = build_tokenizer(tok_path, chat_template=not base, system_format=system_format)
     tok.save_pretrained(str(out))
 
-    if not base:
+    if base:
+        (out / "chat_template.jinja").unlink(missing_ok=True)
+    else:
         from transformers import GenerationConfig
 
         gen = GenerationConfig(

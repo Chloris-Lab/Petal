@@ -15,7 +15,9 @@ def cmd_list(args):
 
 
 def cmd_fingerprint(args):
-    model = load_registry()[args.model]
+    model = load_registry().get(args.model)
+    if model is None:
+        raise SystemExit(f"Unknown model {args.model!r}. See `petal-eval list`.")
     if model.kind != "native":
         raise SystemExit(f"{model.name} is not a native model")
     values = fingerprint(model)
@@ -41,7 +43,9 @@ def cmd_run(args):
         raise SystemExit(f"Unknown or missing models: {unknown or 'none given'}. See `petal-eval list`.")
     suite = load_suite(args.suite)
     if args.limit is not None:
-        suite = replace(suite, limit=args.limit or None)
+        if args.limit <= 0:
+            raise SystemExit("--limit must be positive")
+        suite = replace(suite, limit=args.limit)
     for name in names:
         print(f"== {name} on {suite.name} ==", flush=True)
         out = run_suite(registry[name], suite, args.device, args.allow_unpinned, args.require_clean)
@@ -54,7 +58,9 @@ def cmd_run(args):
 def cmd_check(args):
     from petal.eval.checks import run_checks
 
-    model = load_registry()[args.model]
+    model = load_registry().get(args.model)
+    if model is None:
+        raise SystemExit(f"Unknown model {args.model!r}. See `petal-eval list`.")
     if model.kind != "native":
         raise SystemExit("Checks only apply to native models")
     raise SystemExit(0 if run_checks(model, args.device, args.allow_unpinned) else 1)

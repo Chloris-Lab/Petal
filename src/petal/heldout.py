@@ -152,6 +152,12 @@ def main():
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
+    for name, value in (
+        ("--math", args.math), ("--stories", args.stories),
+        ("--dates", args.dates), ("--format", args.format),
+    ):
+        if value < 0:
+            raise SystemExit(f"{name} must be >= 0")
 
     dev = resolve_device(args.device)
     pattern = base_pattern() if args.base else assistant_pattern()

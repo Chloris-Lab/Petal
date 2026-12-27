@@ -1,5 +1,6 @@
 import json
 
+import pytest
 import torch
 from safetensors import safe_open
 from tokenizers import Tokenizer, models
@@ -288,6 +289,17 @@ def test_export_writes_aligned_generation_defaults_and_template(tmp_path):
     assert rendered == format_history(system, [("Hello", None)])
 
 
+def test_legacy_template_rejects_system_messages(tmp_path):
+    tok_path = write_tokenizer(tmp_path / "tok.json")
+    tok = build_tokenizer(tok_path, chat_template=True, system_format=False)
+    with pytest.raises(Exception):
+        tok.apply_chat_template(
+            [{"role": "system", "content": "S"}, {"role": "user", "content": "Hello"}],
+            add_generation_prompt=True,
+            tokenize=False,
+        )
+
+
 def test_export_base_has_no_assistant_defaults(tmp_path):
     cfg = tiny_cfg(lineage="digit32k")
     torch.manual_seed(0)
@@ -295,7 +307,10 @@ def test_export_base_has_no_assistant_defaults(tmp_path):
     save_checkpoint(ckpt, LLM(cfg), cfg, kind="base", step=1, total_steps=1)
     write_tokenizer(tmp_path / "tok.json")
     out = tmp_path / "out-base"
+    out.mkdir()
+    (out / "chat_template.jinja").write_text("stale")
     export(str(ckpt), out=str(out), verify=True, base=True)
+    assert not (out / "chat_template.jinja").exists()
     gen = json.loads((out / "generation_config.json").read_text())
     assert gen.get("do_sample") is not True
     assert gen.get("temperature") != TEMPERATURE
@@ -304,6 +319,41 @@ def test_export_base_has_no_assistant_defaults(tmp_path):
     assert tokenizer_config["model_max_length"] == 2048
     assert not tokenizer_config.get("chat_template")
     assert not (out / "chat_template.jinja").exists()
+
+
+def test_forward_rejects_sequences_longer_than_context():
+    cfg = Cfg(vocab=32, dim=16, layers=1, heads=2, ffn=32, ctx=8)
+    model = LLM(cfg)
+    ids = torch.zeros((1, 9), dtype=torch.long)
+    with pytest.raises(ValueError):
+        model(ids)
+    with pytest.raises(ValueError):
+        model.forward_cached(ids)
+
+
+def test_hf_forward_rejects_sequences_longer_than_context():
+    _, hf = matched_models(8)
+    ids = torch.zeros((1, hf.config.max_position_embeddings + 1), dtype=torch.long)
+    with pytest.raises(ValueError):
+        hf(input_ids=ids, use_cache=False)
+
+
+def test_no_cache_does_not_mutate_dynamic_cache():
+    _, hf = matched_models(9)
+    x = torch.randint(0, hf.config.vocab_size, (1, 12))
+    with torch.no_grad():
+        first = hf(input_ids=x[:, :8], use_cache=True)
+        cache = first.past_key_values
+        before = cache.get_seq_length()
+        out = hf(
+            input_ids=x[:, 8:10],
+            position_ids=torch.arange(8, 10).unsqueeze(0),
+            past_key_values=cache,
+            use_cache=False,
+        )
+        assert out.past_key_values is None
+        assert cache.get_seq_length() == before
+        assert out.logits.shape[:2] == (1, 2)
 
 
 def test_logits_match_native_large_vocab():

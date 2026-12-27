@@ -186,6 +186,51 @@ def test_unknown_tokens_are_shown_and_colored():
     assert colors[unknown.name] != colors[known.name]
 
 
+def test_plot_scores_handles_all_unknown_tokens(tmp_path):
+    from petal.eval.registry import Model, load_suite
+    from petal.eval.report import plot_scores
+
+    suite = load_suite("smoke")
+    model = Model(
+        name="gpt2-small",
+        kind="hf",
+        family="gpt2-small",
+        params=100,
+        non_embedding_params=80,
+        tokens_seen=None,
+        pretrained="openai-community/gpt2",
+        revision="abc",
+    )
+    rows = [
+        {
+            "model": model,
+            "date": "20260101-000000",
+            "scores": {t.name: (0.5, 0.01) for t in suite.tasks},
+            "vectors": {},
+        }
+    ]
+    out = tmp_path / "tokens.png"
+    assert plot_scores(suite, rows, "tokens_seen", "tokens seen", out) == out
+    assert out.exists()
+
+
+def test_suite_signature_includes_limit():
+    from dataclasses import replace
+
+    from petal.eval.registry import load_suite
+    from petal.eval.report import suite_signature
+
+    suite = load_suite("smoke")
+    assert suite_signature(replace(suite, limit=None)) != suite_signature(suite)
+
+
+def test_chat_template_supports_system_role(lm):
+    rendered = lm.apply_chat_template(
+        [{"role": "system", "content": "S"}, {"role": "user", "content": "Hi"}]
+    )
+    assert rendered == "System: S\nUser: Hi\nAssistant:"
+
+
 def test_hf_target_includes_max_length():
     from petal.eval.registry import Model
     from petal.eval.runner import build_target

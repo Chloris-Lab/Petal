@@ -128,12 +128,16 @@ class ScoringLM(TemplateLM):
         lines = []
         for message in chat_history:
             role, content = message["role"], message["content"].strip()
-            if role == "user":
+            if role == "system":
+                if lines:
+                    raise ValueError("the system message must come first")
+                lines.append(f"System: {content}")
+            elif role == "user":
                 lines.append(f"User: {content}")
             elif role == "assistant":
                 lines.append(f"Assistant: {content}")
             else:
-                raise ValueError(f"Unsupported role {role!r}: the training format only has user and assistant")
+                raise ValueError(f"Unsupported role {role!r}: the training format only has system, user and assistant")
         if add_generation_prompt:
             lines.append("Assistant:")
         return "\n".join(lines)

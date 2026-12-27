@@ -173,11 +173,19 @@ class PetalLlmForCausalLM(PreTrainedModel, GenerationMixin):
         if use_cache is None:
             use_cache = bool(getattr(self.config, "use_cache", True))
         tuple_cache = isinstance(past_key_values, tuple)
-        if tuple_cache:
+        if not use_cache and past_key_values is not None and not tuple_cache:
+            if hasattr(past_key_values, "layers"):
+                pairs = [(layer.keys, layer.values) for layer in past_key_values.layers]
+            else:
+                pairs = list(zip(past_key_values.key_cache, past_key_values.value_cache))
+            tuple_cache = True
+        elif tuple_cache:
             pairs = list(past_key_values)
-            past_len = pairs[0][0].size(2) if pairs else 0
         else:
             pairs = None
+        if tuple_cache:
+            past_len = pairs[0][0].size(2) if pairs else 0
+        else:
             if use_cache and past_key_values is None:
                 past_key_values = DynamicCache(config=self.config)
             past_len = past_key_values.get_seq_length() if past_key_values is not None else 0
@@ -186,6 +194,11 @@ class PetalLlmForCausalLM(PreTrainedModel, GenerationMixin):
             positions = torch.arange(past_len, past_len + T, device=input_ids.device).unsqueeze(0).expand(B, T)
         else:
             positions = position_ids
+        limit = max(past_len + T, int(positions.max()) + 1 if positions.numel() else 0)
+        if limit > self.config.max_position_embeddings:
+            raise ValueError(
+                f"position {limit - 1} exceeds model context {self.config.max_position_embeddings}"
+            )
         cos, sin = self.cos[positions], self.sin[positions]
         attn_mask = None
         if attention_mask is not None:

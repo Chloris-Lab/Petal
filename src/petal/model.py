@@ -117,6 +117,8 @@ class LLM(nn.Module):
             nn.init.normal_(m.weight, 0.0, 0.02)
 
     def forward(self, idx, targets=None):
+        if idx.size(1) > self.c.ctx:
+            raise ValueError(f"sequence length {idx.size(1)} exceeds model context {self.c.ctx}")
         x = self.emb(idx)
         for b in self.blocks:
             x = b(x, self.cos, self.sin)
@@ -135,6 +137,9 @@ class LLM(nn.Module):
             positions = torch.arange(past_len, past_len + T, device=idx.device).unsqueeze(0).expand(B, T)
         else:
             positions = position_ids
+        limit = max(past_len + T, int(positions.max()) + 1 if positions.numel() else 0)
+        if limit > self.c.ctx:
+            raise ValueError(f"position {limit - 1} exceeds model context {self.c.ctx}")
         cos, sin = self.cos[positions], self.sin[positions]
         mask = None
         if attention_mask is not None:

@@ -32,12 +32,13 @@ def reply(model, tok, eos, dev, question, history=(), ctx=None, system=None):
     while prefix_len(history, question) > budget:
         if history:
             history = history[1:]
-        elif len(question) > 400:
-            question = question[len(question) // 10 :]
+        elif len(question) > 1:
+            cut = max(1, len(question) // 10)
+            question = question[cut:] if cut < len(question) else question[-1:]
         else:
             break
 
-    ids = tok.encode(format_history(system, history + [(question, None)])).ids[:ctx]
+    ids = tok.encode(format_history(system, history + [(question, None)])).ids[-ctx:]
     n_new = max(1, min(MAX_NEW_TOKENS, ctx - len(ids)))
     x = torch.tensor([ids], device=dev)
     out = model.generate(
@@ -71,7 +72,11 @@ def chat(path=None):
             continue
         if not question.strip():
             continue
-        answer = reply(model, tok, eos, dev, question, history, ctx, system)
+        try:
+            answer = reply(model, tok, eos, dev, question, history, ctx, system)
+        except KeyboardInterrupt:
+            print()
+            break
         history.append((question.strip(), answer))
         print("AI  >", answer)
 

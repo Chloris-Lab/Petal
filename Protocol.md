@@ -53,7 +53,7 @@ The primary metric of each task is declared in `suites/small_lm.yaml` before any
 - Each item is JSON with `id`, `system`, optional `history` (answered turns), `question`, `target` and a deterministic `check`. Prompts are rendered with `prompt.format_history` / `prompt.format_prompt`, the exact training format: the `System:` line first, then each `User:` / `Assistant:` turn, and finally `User: <question>\nAssistant:`.
 - Generation is greedy (`do_sample: false`, temperature 0), stops at `\nUser:` or `\nSystem:`, and is limited to 128 new tokens. Scoring is deterministic and extracts the answer rather than matching the target string blindly: `rules` (required/forbidden normalized patterns), `contains` (accepted strings), `format` (bullet, numbered, word, sentence or code-block shape), `numeric` (last number with comma/negative/decimal handling), `date` (ISO, slash and month-name formats) and `uncertainty` (explicit uncertainty phrases).
 - The prompts are held out from the training generators (identity, format variations, arithmetic, word problems, dates and uncertainty pairs), and the test suite verifies the disjointness. Every target scores 1.0 under its own check.
-- The suite signature used for run selection includes the kind, task list, max generation length and the SHA-256 of the frozen task files (`data_sha256` in the run metadata), so a modified prompt set cannot silently reuse old results.
+- The suite signature used for run selection includes the kind, task list, example limit, max generation length and the SHA-256 of the frozen task files (`data_sha256` in the run metadata), so a modified prompt set or a limited smoke run cannot silently reuse old full results.
 
 ## Models
 
