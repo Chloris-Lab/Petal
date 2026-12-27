@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 
 SIZE=${SIZE:-150M}
 PETAL_VERSION=${PETAL_VERSION:-1}
+PETAL_SEED=${PETAL_SEED:-1234}
 
 recipe_steps() {
   case "$1" in 150M) echo 53375 ;; 40M) echo 35096 ;; 70M) echo 22000 ;; *) echo 3000 ;; esac
@@ -36,6 +37,8 @@ SFT_LR_MAX=${SFT_LR_MAX:-1e-4}
 SFT_LR_MIN=${SFT_LR_MIN:-1e-5}
 SFT_LR_WARMUP=${SFT_LR_WARMUP:-100}
 SFT_REPLAY=${SFT_REPLAY:-0.15}
+SFT_AI_SHARE=${SFT_AI_SHARE:-0.15}
+SFT_MATH_SHARE=${SFT_MATH_SHARE:-0.3}
 SFT_EPOCHS=${SFT_EPOCHS:-1}
 TEACHER=${TEACHER:-}
 KD_WEIGHT=${KD_WEIGHT:-0.5}
@@ -45,6 +48,7 @@ MID_REPLAY=${MID_REPLAY:-0.3}
 MID_LR_MAX=${MID_LR_MAX:-1e-4}
 MID_LR_MIN=${MID_LR_MIN:-1e-5}
 MID_WARMUP=${MID_WARMUP:-50}
+MID_AI_SHARE=${MID_AI_SHARE:-0.15}
 
 EXPECT_VOCAB=$VOCAB
 case "$SIZE" in
@@ -125,7 +129,8 @@ prep)
 smoke)
   args=(uv run pretrain 100 --size "$SIZE" --device cuda --save-every 50 --milestone-every 1000000
         --dim "$DIM" --layers "$LAYERS" --heads "$HEADS" --ffn "$FFN" --vocab "$VOCAB" --ctx "$CTX"
-        --lr "$LR_MAX" --lr-cont "$LR_CONT" --lr-min "$LR_MIN" --warmup "$LR_WARMUP")
+        --lr "$LR_MAX" --lr-cont "$LR_CONT" --lr-min "$LR_MIN" --warmup "$LR_WARMUP"
+        --seed "$PETAL_SEED")
   if [ -n "$TEACHER" ]; then
     args+=(--teacher "$TEACHER" --kd-weight "$KD_WEIGHT" --kd-temp "$KD_TEMP")
   fi
@@ -136,7 +141,8 @@ smoke)
 train)
   args=(uv run pretrain "$STEPS" --size "$SIZE" --device cuda
         --dim "$DIM" --layers "$LAYERS" --heads "$HEADS" --ffn "$FFN" --vocab "$VOCAB" --ctx "$CTX"
-        --lr "$LR_MAX" --lr-cont "$LR_CONT" --lr-min "$LR_MIN" --warmup "$LR_WARMUP")
+        --lr "$LR_MAX" --lr-cont "$LR_CONT" --lr-min "$LR_MIN" --warmup "$LR_WARMUP"
+        --seed "$PETAL_SEED")
   if [ -n "$TEACHER" ]; then
     args+=(--teacher "$TEACHER" --kd-weight "$KD_WEIGHT" --kd-temp "$KD_TEMP")
   fi
@@ -152,7 +158,8 @@ midtrain)
     exit 1
   fi
   mid_args=(uv run midtrain "$MID_STEPS" --init "$BASE" --device cuda
-            --replay "$MID_REPLAY" --lr-max "$MID_LR_MAX" --lr-min "$MID_LR_MIN" --warmup "$MID_WARMUP")
+            --replay "$MID_REPLAY" --ai-share "$MID_AI_SHARE" --seed "$PETAL_SEED"
+            --lr-max "$MID_LR_MAX" --lr-min "$MID_LR_MIN" --warmup "$MID_WARMUP")
   setsid nohup "${mid_args[@]}" >"$LOGDIR/midtrain.log" 2>&1 < /dev/null &
   echo "midtrain started (${mid_args[*]}) -> $LOGDIR/midtrain.log"
   ;;
@@ -161,8 +168,9 @@ sft)
   if [ -f "$MID_BASE" ]; then SFT_BASE="$MID_BASE"; fi
   setsid nohup uv run sft "$SFT_EPOCHS" "$SFT_BASE" --device cuda \
     --lr-max "$SFT_LR_MAX" --lr-min "$SFT_LR_MIN" --warmup "$SFT_LR_WARMUP" --replay "$SFT_REPLAY" \
+    --ai-share "$SFT_AI_SHARE" --math-share "$SFT_MATH_SHARE" --seed "$PETAL_SEED" \
     >"$LOGDIR/sft.log" 2>&1 < /dev/null &
-  echo "sft started ($SFT_EPOCHS epoch(s) on $SFT_BASE, lr $SFT_LR_MAX -> $SFT_LR_MIN, warmup $SFT_LR_WARMUP, replay $SFT_REPLAY) -> $LOGDIR/sft.log"
+  echo "sft started ($SFT_EPOCHS epoch(s) on $SFT_BASE, lr $SFT_LR_MAX -> $SFT_LR_MIN, warmup $SFT_LR_WARMUP, replay $SFT_REPLAY, ai $SFT_AI_SHARE, math $SFT_MATH_SHARE, seed $PETAL_SEED) -> $LOGDIR/sft.log"
   ;;
 eval)
   default_models="petal-1-150M-local pythia-70m-step143000 pythia-160m-step143000 SmolLM2-135M gpt2-small"

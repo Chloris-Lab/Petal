@@ -17,17 +17,27 @@ from petal.checkpoints import (
 )
 from petal.config import DATA_DIR, MODELS_DIR, model_dir, model_stem, resolve_device, size_millions
 from petal.pretrain import check_data_matches, default_batch
-from petal.sft import batch_tensors, format_examples
+from petal.seeding import DEFAULT_SEED, seed_all
+from petal.sft import (
+    AI_MAX_SHARE,
+    batch_tensors,
+    flatten_groups,
+    format_example_groups,
+    print_mix,
+    supervised_tokens,
+    validate_share,
+)
 
 REPLAY_SHARE = 0.3
-DATA_SEED = 1234
+DATA_SEED = DEFAULT_SEED
 EVAL_WINDOWS = 512
 
 
 def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5, warmup=50,
-             batch=None, accum=None, device="auto"):
-    if not 0.0 <= replay < 1.0:
-        sys.exit("--replay must be in [0, 1)")
+             batch=None, accum=None, device="auto", ai_share=AI_MAX_SHARE, seed=DATA_SEED):
+    validate_share("--replay", replay)
+    validate_share("--ai-share", ai_share)
+    seed_all(seed)
     dev = resolve_device(device)
     base = resolve_checkpoint(init, root=MODELS_DIR / "digit32k")
     ck = read_checkpoint(base, "cpu")
@@ -49,10 +59,16 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
     if weights_path.exists():
         sys.exit(f"{stem} already exists. Delete it or ask for a different number of steps.")
 
-    chat, extra = format_examples(tok, eos, cfg.ctx, True, size_millions(n_params))
-    examples = chat + extra
+    chat_groups, extra_groups = format_example_groups(
+        tok, eos, cfg.ctx, True, size_millions(n_params), ai_share=ai_share
+    )
+    examples = flatten_groups(chat_groups + extra_groups)
     random.Random(0).shuffle(examples)
-    print(f"format: {len(examples)} examples | {sum(sum(m) for _, m in examples) / 1e6:.2f}M supervised tokens")
+    print_mix(
+        "format mix",
+        [(name, supervised_tokens(items)) for name, items in chat_groups + extra_groups],
+    )
+    print(f"format: {len(examples)} examples | {supervised_tokens(examples) / 1e6:.2f}M supervised tokens")
 
     replay_data, n_win = None, 0
     if replay > 0:
@@ -86,7 +102,7 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
     batch = db if batch is None else batch
     accum = da if accum is None else accum
     warmup = min(warmup, max(1, steps // 20))
-    print(f"device: {dev} | {n_params / 1e6:.1f}M params")
+    print(f"device: {dev} | seed: {seed} | {n_params / 1e6:.1f}M params")
     print(f"batch {batch}x{accum} | {batch * accum * cfg.ctx} tokens/step | {steps} steps of format {1 - replay:.0%}")
     print(f"lr {lr_max:g} -> {lr_min:g} | warmup {warmup} | replay {replay:.0%} of train.bin")
 
@@ -98,7 +114,7 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
         lr=lr_max, betas=(0.9, 0.95), fused=(dev == "cuda"),
     )
 
-    rng = random.Random(DATA_SEED)
+    rng = random.Random(seed)
     epoch, pos = 0, 0
     perm = None
 
@@ -111,7 +127,7 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
         starts = []
         for _ in range(batch):
             if perm is None or pos >= n_win:
-                perm = np.random.default_rng(DATA_SEED + epoch).permutation(n_win)
+                perm = np.random.default_rng(seed + epoch).permutation(n_win)
                 epoch += 1
                 pos = 0
             starts.append(int(perm[pos]) * cfg.ctx)
@@ -149,13 +165,16 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
 
     t0 = time.time()
     val_loss = None
+    replay_batches, total_batches = 0, 0
     for step in range(steps):
         for g in opt.param_groups:
             g["lr"] = lr_at(step)
         step_loss = torch.zeros((), device=dev)
         for _ in range(accum):
+            total_batches += 1
             if replay_data is not None and rng.random() < replay:
                 x, y = replay_batch()
+                replay_batches += 1
             else:
                 x, y = format_batch()
             with amp:
@@ -176,11 +195,18 @@ def midtrain(steps=600, init=None, replay=REPLAY_SHARE, lr_max=1e-4, lr_min=1e-5
                 flush=True,
             )
     val_loss = evaluate()
+    if replay_data is not None and total_batches:
+        print(
+            f"replay: {replay_batches}/{total_batches} microbatches "
+            f"({replay_batches / total_batches:.1%})"
+        )
     save_checkpoint(
         weights_path, model, cfg,
         kind="base", step=start + steps, total_steps=start + steps, val_loss=val_loss,
         bits_per_byte=bits_per_byte(val_loss),
-        phase_start=start, midtrain={"base": base.name, "steps": steps, "replay": replay},
+        phase_start=start,
+        midtrain={"base": base.name, "steps": steps, "replay": replay, "ai_share": ai_share},
+        seed=seed,
     )
     if val_loss is not None:
         bpb = bits_per_byte(val_loss)
@@ -199,10 +225,13 @@ def main():
     ap.add_argument("--batch", type=int, default=None)
     ap.add_argument("--accum", type=int, default=None)
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--ai-share", type=float, default=AI_MAX_SHARE,
+                    help="cap on AI-written alpaca share of supervised tokens")
+    ap.add_argument("--seed", type=int, default=DATA_SEED)
     args = ap.parse_args()
     midtrain(
         args.steps, args.init, args.replay, args.lr_max, args.lr_min, args.warmup,
-        args.batch, args.accum, args.device,
+        args.batch, args.accum, args.device, args.ai_share, args.seed,
     )
 
 

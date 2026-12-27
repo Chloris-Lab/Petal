@@ -23,6 +23,7 @@ from petal import math_data
 from petal.identity import arithmetic_pairs, identity_pairs
 from petal.prompt import DEFAULT_SYSTEM_PROMPT, build_system_prompt, format_prompt
 from petal.decontam import contamination_set, contaminated
+from petal.seeding import DEFAULT_SEED, seed_all
 from petal.system_prompts import (
     MATH_SYSTEM_PROMPT,
     SYSTEM_PARAPHRASES,
@@ -52,6 +53,29 @@ IDENTITY_LEAK = re.compile(
     r"|i('m| am) (an? )?(ai|artificial intelligence|language model|large language model|virtual assistant)",
     re.IGNORECASE,
 )
+
+
+def validate_share(name, value):
+    if not 0.0 <= value < 1.0:
+        sys.exit(f"{name} must be in [0, 1)")
+
+
+def adamw_param_groups(model, weight_decay):
+    decay, nodecay = [], []
+    for p in model.parameters():
+        (decay if p.dim() >= 2 else nodecay).append(p)
+    return [
+        {"params": decay, "weight_decay": weight_decay},
+        {"params": nodecay, "weight_decay": 0.0},
+    ]
+
+
+def print_mix(title, groups):
+    total = sum(tokens for _, tokens in groups)
+    print(f"{title}: {total / 1e6:.2f}M supervised tokens")
+    for name, tokens in groups:
+        share = tokens / total if total else 0.0
+        print(f"  {name}: {tokens / 1e6:.2f}M | {share:.1%}")
 
 
 def prompt_builder(with_system, seed):
@@ -203,15 +227,20 @@ def encode(name, items, tok, eos, ctx, clean=True):
         enc = encode_segments(tok, segments, eos, ctx)
         if enc:
             kept.append(enc)
-    print(f"{name}: {len(kept)}/{len(items)} kept")
+    print(f"{name}: {len(kept)}/{len(items)} kept | {supervised_tokens(kept) / 1e6:.2f}M supervised tokens")
     return kept
 
 
-def load_examples(tok, eos, ctx, with_system, chat_only=False, decontam=True):
+def flatten_groups(groups):
+    return [example for _, items in groups for example in items]
+
+
+def load_example_groups(tok, eos, ctx, with_system, chat_only=False, decontam=True,
+                        ai_share=AI_MAX_SHARE):
+    validate_share("--ai-share", ai_share)
     bad = contamination_set() if decontam else None
     if bad is not None:
         print(f"decontamination index: {len(bad)} n-grams (SFT)")
-    human, ai = [], []
     build = prompt_builder(with_system, 7)
     dolly_plain, dolly_context = dolly_pairs()
     no_robots, no_robots_multi = no_robots_pairs()
@@ -230,69 +259,120 @@ def load_examples(tok, eos, ctx, with_system, chat_only=False, decontam=True):
     sources = {"dolly": clean(dolly_plain), "no_robots": clean(no_robots), "oasst2": clean(oasst)}
     if with_system:
         sources["dolly with context"] = clean(dolly_context)
+    groups = []
     for name, fn in sources.items():
-        human += encode(name, [pair_segments(build(), q, a) for q, a in fn], tok, eos, ctx)
+        groups.append((name, encode(name, [pair_segments(build(), q, a) for q, a in fn], tok, eos, ctx)))
     if with_system and not chat_only:
-        human += encode(
+        groups.append((
             "gsm8k",
-            [pair_segments(build(MATH_SYSTEM_PROMPT), q, a) for q, a in clean(gsm8k_pairs())],
-            tok, eos, ctx,
-        )
+            encode(
+                "gsm8k",
+                [pair_segments(build(MATH_SYSTEM_PROMPT), q, a) for q, a in clean(gsm8k_pairs())],
+                tok, eos, ctx,
+            ),
+        ))
     for name, conversations in (("no_robots multi-turn", no_robots_multi), ("oasst2 multi-turn", oasst_multi)):
         if not with_system:
             continue
-        human += encode(
+        groups.append((
             name,
-            [conversation_segments(build(), [tuple(t) for t in c]) for c in clean_conversations(conversations)],
-            tok, eos, ctx,
-        )
-    for name, fn in {"alpaca": lambda: clean(alpaca_pairs())}.items():
-        ai += encode(name, [pair_segments(build(), q, a) for q, a in fn()], tok, eos, ctx)
-    cap = int(len(human) * AI_MAX_SHARE / (1 - AI_MAX_SHARE))
-    random.Random(0).shuffle(ai)
-    ai = ai[:cap]
-    print(f"AI-written examples used: {len(ai)} ({len(ai) / (len(human) + len(ai)):.0%} of the mix)")
-    return human + ai
-
-
-def format_examples(tok, eos, ctx, with_system, size, decontam=True):
-    build = prompt_builder(with_system, 8)
-    chat = load_examples(tok, eos, ctx, with_system, chat_only=True, decontam=decontam)
-    extra = encode(
-        "identity and arithmetic",
-        [pair_segments(build(), q, a) for q, a in identity_pairs(size, repeat=IDENTITY_REPEAT) + arithmetic_pairs()],
-        tok, eos, ctx, clean=False,
+            encode(
+                name,
+                [conversation_segments(build(), [tuple(t) for t in c]) for c in clean_conversations(conversations)],
+                tok, eos, ctx,
+            ),
+        ))
+    human = flatten_groups(groups)
+    ai_candidates = encode(
+        "alpaca",
+        [pair_segments(build(), q, a) for q, a in clean(alpaca_pairs())],
+        tok, eos, ctx,
     )
+    ai = cap_share(human, ai_candidates, ai_share)
+    human_tokens, ai_tokens = supervised_tokens(human), supervised_tokens(ai)
+    total_tokens = human_tokens + ai_tokens
+    ai_share_actual = ai_tokens / total_tokens if total_tokens else 0.0
+    print(
+        f"AI-written examples used: {len(ai)}/{len(ai_candidates)} "
+        f"| {ai_share_actual:.1%} of chat supervised tokens"
+    )
+    return groups + [("alpaca", ai)]
+
+
+def load_examples(tok, eos, ctx, with_system, chat_only=False, decontam=True,
+                  ai_share=AI_MAX_SHARE):
+    return flatten_groups(
+        load_example_groups(
+            tok, eos, ctx, with_system, chat_only=chat_only, decontam=decontam, ai_share=ai_share
+        )
+    )
+
+
+def format_example_groups(tok, eos, ctx, with_system, size, decontam=True,
+                          ai_share=AI_MAX_SHARE):
+    build = prompt_builder(with_system, 8)
+    chat_groups = load_example_groups(
+        tok, eos, ctx, with_system, chat_only=True, decontam=decontam, ai_share=ai_share
+    )
+    extra_groups = [(
+        "identity/arithmetic",
+        encode(
+            "identity and arithmetic",
+            [pair_segments(build(), q, a) for q, a in identity_pairs(size, repeat=IDENTITY_REPEAT) + arithmetic_pairs()],
+            tok, eos, ctx, clean=False,
+        ),
+    )]
     if with_system:
-        extra += encode(
+        extra_groups.append((
             "variations",
-            [pair_segments(system, q, a) for system, q, a in variation_pairs(VARIATION_REPEAT)],
-            tok, eos, ctx, clean=False,
-        )
-        extra += encode(
+            encode(
+                "variations",
+                [pair_segments(system, q, a) for system, q, a in variation_pairs(VARIATION_REPEAT)],
+                tok, eos, ctx, clean=False,
+            ),
+        ))
+        extra_groups.append((
             "dates",
-            [pair_segments(system, q, a) for system, q, a in date_pairs(DATE_COUNT)],
-            tok, eos, ctx, clean=False,
-        )
-    return chat, extra
+            encode(
+                "dates",
+                [pair_segments(system, q, a) for system, q, a in date_pairs(DATE_COUNT)],
+                tok, eos, ctx, clean=False,
+            ),
+        ))
+    return chat_groups, extra_groups
+
+
+def format_examples(tok, eos, ctx, with_system, size, decontam=True, ai_share=AI_MAX_SHARE):
+    chat_groups, extra_groups = format_example_groups(
+        tok, eos, ctx, with_system, size, decontam=decontam, ai_share=ai_share
+    )
+    return flatten_groups(chat_groups), flatten_groups(extra_groups)
 
 
 def supervised_tokens(items):
     return sum(sum(mask) for _, mask in items)
 
 
-def cap_share(base, extras, share, seed=0):
-    budget = int(supervised_tokens(base) * share / (1 - share))
+def cap_share_tagged(base_tokens, extras, share, seed=0):
+    validate_share("--share", share)
+    budget = int(base_tokens * share / (1 - share))
     extras = list(extras)
     random.Random(seed).shuffle(extras)
     kept, used = [], 0
-    for ex in extras:
+    for name, ex in extras:
         n = sum(ex[1])
         if used + n > budget:
             continue
-        kept.append(ex)
+        kept.append((name, ex))
         used += n
     return kept
+
+
+def cap_share(base, extras, share, seed=0):
+    kept = cap_share_tagged(
+        supervised_tokens(base), [(None, ex) for ex in extras], share, seed=seed
+    )
+    return [ex for _, ex in kept]
 
 
 def batch_tensors(items, eos, dev):
@@ -307,13 +387,31 @@ def batch_tensors(items, eos, dev):
     return x.to(dev), y.to(dev)
 
 
+@torch.no_grad()
+def evaluate_items(model, items, bs, make_batch, amp):
+    model.eval()
+    total_loss, total_tokens = 0.0, 0
+    for k in range(0, len(items), bs):
+        x, y = make_batch(items[k : k + bs])
+        with amp:
+            _, loss = model(x, y)
+        n = int((y != -100).sum().item())
+        total_loss += loss.item() * n
+        total_tokens += n
+    model.train()
+    return total_loss / max(1, total_tokens)
+
+
 def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
-        lr_max=None, lr_min=None, warmup=None, decontam=True, replay=SFT_REPLAY):
-    if not 0.0 <= replay < 1.0:
-        sys.exit("--replay must be in [0, 1)")
+        lr_max=None, lr_min=None, warmup=None, decontam=True, replay=SFT_REPLAY,
+        ai_share=AI_MAX_SHARE, math_share=MATH_MAX_SHARE, seed=DEFAULT_SEED):
+    validate_share("--replay", replay)
+    validate_share("--ai-share", ai_share)
+    validate_share("--math-share", math_share)
+    seed_all(seed)
     dev = resolve_device(device)
     base = resolve_checkpoint(base)
-    print(f"base: {base.name} | device: {dev}")
+    print(f"base: {base.name} | device: {dev} | seed: {seed}")
     model, cfg = load_model(base, dev)
     tok = load_tokenizer(base)
     eos = tok.token_to_id("<eos>")
@@ -333,46 +431,92 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
 
     n_params = sum(p.numel() for p in model.parameters())
 
-    chat, extra = format_examples(tok, eos, cfg.ctx, with_system, size_millions(n_params), decontam=decontam)
-    random.Random(0).shuffle(chat)
-    val, train = chat[:VAL_SIZE], chat[VAL_SIZE:]
+    chat_groups, extra_groups = format_example_groups(
+        tok, eos, cfg.ctx, with_system, size_millions(n_params), decontam=decontam,
+        ai_share=ai_share,
+    )
+    chat_flat, chat_tags = [], []
+    for name, items in chat_groups:
+        chat_flat.extend(items)
+        chat_tags.extend([name] * len(items))
+    order = list(range(len(chat_flat)))
+    random.Random(0).shuffle(order)
+    val = [chat_flat[i] for i in order[:VAL_SIZE]]
+    train_order = order[VAL_SIZE:]
+    train = [chat_flat[i] for i in train_order]
+    train_chat_tokens = {}
+    for i in train_order:
+        tag = chat_tags[i]
+        train_chat_tokens[tag] = train_chat_tokens.get(tag, 0) + sum(chat_flat[i][1])
+    extra = flatten_groups(extra_groups)
     train = train + extra
+    mix_groups = [(name, train_chat_tokens.get(name, 0)) for name, _ in chat_groups]
+    mix_groups += [(name, supervised_tokens(items)) for name, items in extra_groups]
 
-    maths = []
-    if with_system:
+    if with_system and math_share > 0:
         build = prompt_builder(with_system, 8)
-        maths += encode(
-            "math",
-            [pair_segments(build(), q, a) for q, a in math_data.synthetic_pairs(MATH_COUNT)],
-            tok, eos, cfg.ctx, clean=False,
+        math_groups = [
+            (
+                "synthetic arithmetic",
+                encode(
+                    "math",
+                    [pair_segments(build(), q, a) for q, a in math_data.synthetic_pairs(MATH_COUNT)],
+                    tok, eos, cfg.ctx, clean=False,
+                ),
+            ),
+            (
+                "synthetic stories",
+                encode(
+                    "stories",
+                    [pair_segments(build(), q, a) for q, a in math_data.story_pairs(STORY_COUNT)],
+                    tok, eos, cfg.ctx, clean=False,
+                ),
+            ),
+            (
+                "synthetic skills",
+                encode(
+                    "skills",
+                    [pair_segments(build(), q, a) for q, a in math_data.skill_pairs(SKILL_COUNT)],
+                    tok, eos, cfg.ctx, clean=False,
+                ),
+            ),
+        ]
+        tagged = [(name, ex) for name, items in math_groups for ex in items]
+        kept = cap_share_tagged(supervised_tokens(train), tagged, math_share, seed=0)
+        kept_tokens = {}
+        maths = []
+        for name, ex in kept:
+            maths.append(ex)
+            kept_tokens[name] = kept_tokens.get(name, 0) + sum(ex[1])
+        train = train + maths
+        total_tokens = supervised_tokens(train)
+        math_tokens = supervised_tokens(maths)
+        print(
+            f"math: {len(maths)}/{len(tagged)} examples kept "
+            f"| {math_tokens / max(1, total_tokens):.1%} of supervised tokens (cap {math_share:.0%})"
         )
-        maths += encode(
-            "stories",
-            [pair_segments(build(), q, a) for q, a in math_data.story_pairs(STORY_COUNT)],
-            tok, eos, cfg.ctx, clean=False,
-        )
-        maths += encode(
-            "skills",
-            [pair_segments(build(), q, a) for q, a in math_data.skill_pairs(SKILL_COUNT)],
-            tok, eos, cfg.ctx, clean=False,
-        )
-        kept = cap_share(train, maths, MATH_MAX_SHARE)
-        print(f"math: {len(kept)}/{len(maths)} examples kept (cap {MATH_MAX_SHARE:.0%} of supervised tokens)")
-        train = train + kept
-    print(f"{len(train)} train examples, {len(val)} validation examples")
+        mix_groups += [(name, kept_tokens.get(name, 0)) for name, _ in math_groups]
+    print_mix("SFT train mix", mix_groups)
+    print(
+        f"{len(train)} train examples ({supervised_tokens(train) / 1e6:.2f}M supervised tokens), "
+        f"{len(val)} validation examples"
+    )
 
     def make_batch(items):
         return batch_tensors(items, eos, dev)
 
-    replay_state = {"epoch": 0, "pos": 0, "perm": None}
+    replay_state = {"epoch": None, "page": 0, "pos": 0, "perm": None}
 
-    def replay_batch():
+    def replay_batch(epoch_index):
+        if replay_state["epoch"] != epoch_index:
+            replay_state.update(epoch=epoch_index, page=0, pos=0, perm=None)
         starts = []
         for _ in range(bs):
             if replay_state["perm"] is None or replay_state["pos"] >= n_win:
-                replay_seed = 555 + replay_state["epoch"]
-                replay_state["perm"] = np.random.default_rng(replay_seed).permutation(n_win)
-                replay_state["epoch"] += 1
+                replay_state["perm"] = np.random.default_rng(
+                    [seed, 555, epoch_index, replay_state["page"]]
+                ).permutation(n_win)
+                replay_state["page"] += 1
                 replay_state["pos"] = 0
             starts.append(int(replay_state["perm"][replay_state["pos"]]) * cfg.ctx)
             replay_state["pos"] += 1
@@ -391,7 +535,10 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
         lr_min = 1e-5
     if warmup is None:
         warmup = 100
-    opt = torch.optim.AdamW(model.parameters(), lr=lr_max, betas=(0.9, 0.95), weight_decay=0.01)
+    opt = torch.optim.AdamW(
+        adamw_param_groups(model, 0.01),
+        lr=lr_max, betas=(0.9, 0.95),
+    )
     amp = torch.autocast("cuda", dtype=torch.bfloat16) if dev == "cuda" else nullcontext()
 
     def lr_at(s):
@@ -400,16 +547,8 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
         p = (s - warmup) / max(1, total - warmup)
         return lr_min + 0.5 * (lr_max - lr_min) * (1 + math.cos(math.pi * p))
 
-    @torch.no_grad()
     def evaluate():
-        model.eval()
-        losses = []
-        for k in range(0, len(val), bs):
-            x, y = make_batch(val[k : k + bs])
-            with amp:
-                losses.append(model(x, y)[1].item())
-        model.train()
-        return sum(losses) / len(losses)
+        return evaluate_items(model, val, bs, make_batch, amp)
 
     tag = f"{size_millions(n_params)}M"
     out_path = base.parent / f"{model_stem(tag)}.pt"
@@ -417,12 +556,17 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
 
     best = float("inf")
     step, start_epoch = 0, 0
+    mix = {"ai_share": ai_share, "math_share": math_share, "replay": replay}
     if resume:
         if not state_path.exists():
             sys.exit(f"Nothing to resume: {state_path.name} not found")
         state = read_checkpoint(state_path, dev)
         if state["total_steps"] != total:
             sys.exit(f"The saved run targets {state['total_steps']} steps, not {total}")
+        if state.get("seed", seed) != seed:
+            sys.exit(f"The saved run used seed {state.get('seed')}, not {seed}")
+        if state.get("mix", mix) != mix:
+            sys.exit("The saved run used different mix or replay settings")
         model.load_state_dict(state["model"])
         opt.load_state_dict(state["optimizer"])
         step, start_epoch, best = state["step"], state["epoch"], state["best_val"]
@@ -432,18 +576,27 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
 
     model.train()
     t0 = time.time()
+    total_replay, total_batches = 0, 0
     for ep in range(start_epoch, epochs):
-        random.shuffle(train)
+        order = list(range(len(train)))
+        random.Random(seed + ep).shuffle(order)
+        replay_rng = random.Random(seed + 1 + ep)
+        epoch_replay, epoch_batches = 0, 0
         for i in range(per_epoch):
             for g in opt.param_groups:
                 g["lr"] = lr_at(step)
             step_loss = 0.0
             for j in range(accum):
-                if replay_data is not None and random.random() < replay:
-                    x, y = replay_batch()
+                epoch_batches += 1
+                total_batches += 1
+                if replay_data is not None and replay_rng.random() < replay:
+                    x, y = replay_batch(ep)
+                    epoch_replay += 1
+                    total_replay += 1
                 else:
                     k = (i * accum + j) * bs
-                    x, y = make_batch(train[k : k + bs])
+                    picks = [train[order[k + t]] for t in range(bs)]
+                    x, y = make_batch(picks)
                 with amp:
                     loss = model(x, y)[1] / accum
                 loss.backward()
@@ -458,12 +611,16 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
                 print(f"epoch {ep + 1}/{epochs} | step {step:4d}/{total} | loss {step_loss:.3f} | {time.time() - t0:.0f}s")
             step += 1
         val_loss = evaluate()
-        print(f">> epoch {ep + 1} done | val loss {val_loss:.3f}")
+        print(
+            f">> epoch {ep + 1} done | val loss {val_loss:.3f} "
+            f"| replay {epoch_replay}/{epoch_batches} microbatches ({epoch_replay / max(1, epoch_batches):.1%})"
+        )
         if val_loss < best:
             best = val_loss
             save_checkpoint(
                 out_path, model, cfg,
                 kind="assistant", step=step, epoch=ep + 1, total_steps=total, val_loss=val_loss,
+                seed=seed, mix=mix,
             )
             print(f"   best so far, saved -> {out_path.name}")
         if ep + 1 < epochs:
@@ -471,8 +628,14 @@ def sft(epochs=2, base=None, resume=False, device="auto", bs=None, accum=None,
                 state_path, model, cfg,
                 kind="assistant", step=step, epoch=ep + 1, total_steps=total,
                 val_loss=val_loss, best_val=best, optimizer=opt.state_dict(),
+                seed=seed, mix=mix,
             )
     state_path.unlink(missing_ok=True)
+    if replay_data is not None:
+        print(
+            f"replay: {total_replay}/{total_batches} microbatches "
+            f"({total_replay / max(1, total_batches):.1%})"
+        )
 
 
 def main():
@@ -488,11 +651,17 @@ def main():
     ap.add_argument("--warmup", type=int, default=None, help="warmup steps before the cosine decay")
     ap.add_argument("--replay", type=float, default=SFT_REPLAY,
                     help="share of raw-text microbatches from data/train.bin (0 disables)")
+    ap.add_argument("--ai-share", type=float, default=AI_MAX_SHARE,
+                    help="cap on AI-written alpaca share of supervised tokens")
+    ap.add_argument("--math-share", type=float, default=MATH_MAX_SHARE,
+                    help="cap on synthetic math share of supervised tokens")
     ap.add_argument("--no-decontam", dest="decontam", action="store_false",
                     help="skip the 13-gram decontamination of the SFT mix (not allowed for reported runs)")
+    ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     args = ap.parse_args()
     sft(args.epochs, args.base, args.resume, args.device, args.bs, args.accum,
-        args.lr_max, args.lr_min, args.warmup, args.decontam, args.replay)
+        args.lr_max, args.lr_min, args.warmup, args.decontam, args.replay,
+        args.ai_share, args.math_share, args.seed)
 
 
 if __name__ == "__main__":

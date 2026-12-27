@@ -1,5 +1,7 @@
 import random
 
+from petal import config
+
 GROUPS = [
     (
         [
@@ -8,7 +10,7 @@ GROUPS = [
             "Can you introduce yourself?", "who are you", "Are you an AI?",
         ],
         [
-            "I'm Petal, an AI assistant created by Chloris. More precisely, I'm Petal 1 {params}M.",
+            "I'm Petal, an AI assistant created by Chloris. More precisely, I'm Petal {version} {params}M.",
             "I'm Petal, a language model with about {params}M parameters, trained end-to-end.",
             "My name is Petal. I'm a compact AI assistant that answers directly and stays honest when unsure.",
         ],
@@ -80,13 +82,14 @@ GROUPS = [
 ]
 
 
-def identity_pairs(params_m, repeat=3, seed=0):
+def identity_pairs(params_m, repeat=3, seed=0, version=None):
+    version = config.MODEL_VERSION if version is None else str(version)
     rng = random.Random(seed)
     pairs = []
     for _ in range(repeat):
         for questions, answers in GROUPS:
             for q in questions:
-                pairs.append((q, rng.choice(answers).format(params=params_m)))
+                pairs.append((q, rng.choice(answers).format(params=params_m, version=version)))
     return pairs
 
 

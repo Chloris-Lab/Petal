@@ -29,8 +29,9 @@ from petal.config import (
     tokenizer_path,
 )
 from petal.model import LLM
+from petal.seeding import DEFAULT_SEED, seed_all
 
-DATA_SEED = 1234
+DATA_SEED = DEFAULT_SEED
 EVAL_WINDOWS = 1024
 
 HPARAMS = {
@@ -156,7 +157,7 @@ def resolve_cfg(size, dim=None, layers=None, heads=None, ffn=None, vocab=None, c
 def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=None, heads=None,
              ffn=None, vocab=None, ctx=None, batch=None, accum=None, lr=None,
              lr_cont=None, lr_min=None, warmup=None, save_every=None, milestone_every=None,
-             device="auto", teacher=None, kd_weight=0.5, kd_temp=2.0):
+             device="auto", teacher=None, kd_weight=0.5, kd_temp=2.0, seed=DATA_SEED):
     cfg = resolve_cfg(size, dim, layers, heads, ffn, vocab, ctx)
     hp = HPARAMS[size]
     lr_max = hp["lr_max"] if lr is None else lr
@@ -164,6 +165,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
     lr_min = hp["lr_min"] if lr_min is None else lr_min
     warmup = hp["warmup"] if warmup is None else warmup
     dev = resolve_device(device)
+    seed_all(seed)
     if dev == "cuda":
         torch.set_float32_matmul_precision("high")
     if teacher is not None:
@@ -219,7 +221,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
     stem = f"{model_stem(tag)}-base-{steps}steps"
     weights_path = out_dir / f"{stem}.pt"
     state_path = out_dir / f"{stem}.state.pt"
-    print(f"device: {dev}")
+    print(f"device: {dev} | seed: {seed}")
     print(f"{n_params / 1e6:.1f}M parameters -> {weights_path.name}")
 
     decay, nodecay = [], []
@@ -239,6 +241,8 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
         state = read_checkpoint(state_path, dev)
         if state["total_steps"] != steps:
             sys.exit(f"The saved run targets {state['total_steps']} steps, not {steps}")
+        if state.get("seed", seed) != seed:
+            sys.exit(f"The saved run used seed {state.get('seed')}, not {seed}")
         if state.get("kd") != kd:
             sys.exit(
                 "The saved run used different distillation settings (--teacher/--kd-weight/--kd-temp)"
@@ -286,7 +290,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
 
     n_seen = start * batch * accum
     epoch, pos = divmod(n_seen, n_win)
-    perm = np.random.default_rng(DATA_SEED + epoch).permutation(n_win)
+    perm = np.random.default_rng(seed + epoch).permutation(n_win)
 
     def get_train_batch():
         nonlocal epoch, pos, perm
@@ -294,7 +298,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
         for _ in range(batch):
             if pos >= n_win:
                 epoch += 1
-                perm = np.random.default_rng(DATA_SEED + epoch).permutation(n_win)
+                perm = np.random.default_rng(seed + epoch).permutation(n_win)
                 pos = 0
             starts.append(int(perm[pos]) * cfg.ctx)
             pos += 1
@@ -399,7 +403,7 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
             save_checkpoint(
                 state_path, model, cfg,
                 kind="base", step=done, total_steps=steps, val_loss=val_loss, bits_per_byte=bpb,
-                phase_start=phase_start, optimizer=opt.state_dict(), kd=kd,
+                phase_start=phase_start, optimizer=opt.state_dict(), kd=kd, seed=seed,
             )
         if done % milestone_every == 0 and done != steps:
             mile_dir = out_dir / "milestones"
@@ -407,14 +411,14 @@ def pretrain(steps=5000, resume=False, init=None, size="40M", dim=None, layers=N
             save_checkpoint(
                 mile_dir / f"{stem}.at{done}.pt", model, cfg,
                 kind="base", step=done, total_steps=steps, val_loss=val_loss,
-                phase_start=phase_start, kd=kd,
+                phase_start=phase_start, kd=kd, seed=seed,
             )
 
     save_checkpoint(
         weights_path, model, cfg,
         kind="base", step=steps, total_steps=steps, val_loss=val_loss,
         bits_per_byte=bits_per_byte(val_loss) if val_loss is not None else None,
-        phase_start=phase_start, kd=kd,
+        phase_start=phase_start, kd=kd, seed=seed,
     )
     state_path.unlink(missing_ok=True)
     print(f"done -> {weights_path.name}")
@@ -444,6 +448,7 @@ def main():
     ap.add_argument("--teacher")
     ap.add_argument("--kd-weight", type=float, default=0.5)
     ap.add_argument("--kd-temp", type=float, default=2.0)
+    ap.add_argument("--seed", type=int, default=DATA_SEED)
     args = ap.parse_args()
     pretrain(
         args.steps, args.resume, args.init, args.size,
@@ -451,7 +456,7 @@ def main():
         args.batch, args.accum,
         args.lr, args.lr_cont, args.lr_min, args.warmup,
         args.save_every, args.milestone_every, args.device, args.teacher,
-        args.kd_weight, args.kd_temp,
+        args.kd_weight, args.kd_temp, args.seed,
     )
 
 
